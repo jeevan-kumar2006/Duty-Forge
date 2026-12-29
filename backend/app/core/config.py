@@ -7,8 +7,21 @@ from pathlib import Path
 from typing import List
 
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_SQLITE_PATH = REPO_ROOT / "backend" / "duty_forge.db"
+
+
+def _resolve_database_url() -> str:
+    raw = os.getenv("DATABASE_URL")
+    if not raw:
+        return f"sqlite+aiosqlite:///{DEFAULT_SQLITE_PATH.as_posix()}"
+    if raw.startswith("sqlite") and "///" in raw and ":memory:" not in raw:
+        scheme, path_part = raw.split("///", 1)
+        p = Path(path_part)
+        if not p.is_absolute():
+            p = (REPO_ROOT / p).resolve()
+        return f"{scheme}///{p.as_posix()}"
+    return raw
 
 
 @dataclass(frozen=True)
@@ -16,12 +29,7 @@ class Settings:
     app_name: str = "Duty Forge — Shivamogga District Police HRMS"
     api_prefix: str = "/api/v1"
     environment: str = field(default_factory=lambda: os.getenv("ENVIRONMENT", "development"))
-    database_url: str = field(
-        default_factory=lambda: os.getenv(
-            "DATABASE_URL",
-            f"sqlite+aiosqlite:///{DEFAULT_SQLITE_PATH.as_posix()}",
-        )
-    )
+    database_url: str = field(default_factory=_resolve_database_url)
     jwt_secret: str = field(
         default_factory=lambda: os.getenv(
             "JWT_SECRET", "duty-forge-dev-jwt-secret-change-in-production-2026"

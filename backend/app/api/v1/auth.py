@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.audit import append_audit
@@ -14,6 +14,25 @@ from ...models.auth import AppUser, UserScope
 from ...schemas.auth import LoginRequest, RefreshRequest, TokenResponse, UserInfo
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+LEGACY_USERNAME_ALIASES: dict[str, str] = {
+    "sho.vinobanagar": "sho",
+    "sw.vinobanagar": "sw",
+    "asw.vinobanagar": "asw",
+    "acting_psi.vinobanagar": "acting_psi",
+    "psi1.vinobanagar": "acting_psi",
+    "sp.shivamogga": "sp",
+    "dysp.urban": "dysp",
+    "dysp.city": "dysp",
+    "dcrb.shivamogga": "dcrb",
+    "pc1823.vinobanagar": "pc1074",
+    "pc1074.vinobanagar": "pc1074",
+}
+
+
+def normalize_username(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    return LEGACY_USERNAME_ALIASES.get(cleaned, cleaned)
 
 
 async def _build_user_info(db: AsyncSession, user: AppUser) -> UserInfo:
@@ -32,13 +51,16 @@ async def _build_user_info(db: AsyncSession, user: AppUser) -> UserInfo:
 
 @router.post("/login", response_model=TokenResponse)
 async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    user = (await db.execute(select(AppUser).where(AppUser.username == body.username))).scalar_one_or_none()
+    lookup_username = normalize_username(body.username)
+    user = (
+        await db.execute(select(AppUser).where(func.lower(AppUser.username) == lookup_username))
+    ).scalar_one_or_none()
     if user is None or user.disabled or not verify_password(body.password, user.pwd_argon2):
         await append_audit(
             db,
             action="LOGIN_FAILED",
             entity="auth",
-            entity_id=body.username,
+            entity_id=lookup_username,
             reason="invalid credentials",
             ip=request.client.host if request.client else None,
         )

@@ -30,6 +30,23 @@ async def test_all_nine_roles_can_login(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+async def test_legacy_dotted_username_aliases_and_normalization(client: AsyncClient):
+    for alias, canonical, expected_role in [
+        ("sho.vinobanagar", "sho", "SHO"),
+        ("  SHO.VINOBANAGAR  ", "sho", "SHO"),
+        ("sw.vinobanagar", "sw", "SW"),
+        ("asw.vinobanagar", "asw", "ASW"),
+        ("acting_psi.vinobanagar", "acting_psi", "ACTING_PSI"),
+        ("sp.shivamogga", "sp", "SP"),
+        ("dysp.urban", "dysp", "DYSP"),
+        ("dcrb.shivamogga", "dcrb", "DCRB"),
+    ]:
+        data = await login_as(client, alias)
+        assert data["user"]["username"] == canonical
+        assert data["user"]["role"] == expected_role
+
+
+@pytest.mark.asyncio
 async def test_dysp_subdivision_scope_filters_stations(client: AsyncClient):
     auth = await login_as(client, "dysp")
     headers = {"Authorization": auth["Authorization"]}
