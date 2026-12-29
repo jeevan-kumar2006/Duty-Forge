@@ -229,13 +229,13 @@ export const PersonnelLink: React.FC<PersonnelLinkProps> = ({
 
                 <div className="grid grid-cols-2 gap-1.5 bg-slate-50 border border-slate-100 rounded-lg p-2 tabular-nums">
                   <div>
-                    <div className="text-[10px] uppercase tracking-wide text-slate-500">28d Strain</div>
+                    <div className="text-[10px] uppercase tracking-wide text-slate-500">28-Day Load</div>
                     <div className="font-bold text-navy-900">
-                      {typeof data?.su_28d === 'number' ? `${data.su_28d.toFixed(1)} SU` : '—'}
+                      {typeof data?.su_28d === 'number' ? data.su_28d.toFixed(1) : '—'}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase tracking-wide text-slate-500">Nights (28d)</div>
+                    <div className="text-[10px] uppercase tracking-wide text-slate-500">Night Shifts</div>
                     <div className="font-bold text-navy-900">
                       {typeof data?.nights_28d === 'number' ? data.nights_28d : '—'}
                     </div>
@@ -387,7 +387,7 @@ export const StationLink: React.FC<StationLinkProps> = ({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase text-slate-500">Drifts</div>
+                    <div className="text-[10px] uppercase text-slate-500">Mismatches</div>
                     <div
                       className={`font-bold ${(data?.open_drifts ?? 0) > 0 ? 'text-rose-700' : 'text-emerald-700'}`}
                     >
@@ -395,7 +395,7 @@ export const StationLink: React.FC<StationLinkProps> = ({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase text-slate-500">Gini</div>
+                    <div className="text-[10px] uppercase text-slate-500">Fairness</div>
                     <div className="font-bold text-navy-900">
                       {typeof data?.gini === 'number' ? data.gini.toFixed(2) : '—'}
                     </div>

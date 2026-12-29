@@ -148,8 +148,8 @@ export const DistrictWorkspace: React.FC = () => {
                       <th className="py-2.5 px-3 text-right">Actual</th>
                       <th className="py-2.5 px-3 text-right">Vacant</th>
                       <th className="py-2.5 px-3 text-right">Available</th>
-                      <th className="py-2.5 px-3 text-right">Deployed</th>
-                      <th className="py-2.5 px-3">SU Gini</th>
+                      <th className="py-2.5 px-3 text-right">On Duty</th>
+                      <th className="py-2.5 px-3">Fairness</th>
                       <th className="py-2.5 px-3">Status</th>
                     </tr>
                   </thead>

@@ -1935,7 +1935,29 @@ export const api = {
 
   async listSpecialDeployments(): Promise<SpecialDeploymentEvent[]> {
     return withFallback(
-      () => rawRequest<SpecialDeploymentEvent[]>('/bandobast'),
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>[]>('/bandobast');
+        if (!Array.isArray(raw)) return [];
+        return raw.map((e) => {
+          const drawn = Array.isArray(e.drawn_officers)
+            ? (e.drawn_officers as SpecialDeploymentEvent['drawn_officers'])
+            : [];
+          return {
+            id: Number(e.id ?? 0),
+            name: String(e.name ?? 'Special Deployment'),
+            during_start: String(e.during_start ?? ''),
+            during_end: String(e.during_end ?? ''),
+            location: String(e.location ?? ''),
+            transit_hours: Number(e.transit_hours ?? 2),
+            quota: (e.quota && typeof e.quota === 'object' ? e.quota : {}) as Record<string, number>,
+            created_by: typeof e.created_by === 'string' ? e.created_by : null,
+            created_at: typeof e.created_at === 'string' ? e.created_at : null,
+            committed: Boolean(e.committed ?? drawn.length > 0),
+            draws_count: Number(e.draws_count ?? drawn.length),
+            drawn_officers: drawn,
+          };
+        });
+      },
       () => [],
     );
   },

@@ -163,26 +163,26 @@ const PersonnelDetailBody: React.FC<{
       {/* KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
         <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">28d Strain</div>
-          <div className="text-base font-bold text-navy-900">{su28.toFixed(1)} SU</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">28-Day Load</div>
+          <div className="text-base font-bold text-navy-900">{su28.toFixed(1)}</div>
           {medianSu > 0 && (
-            <div className="text-[10px] text-slate-500">Median {medianSu.toFixed(1)}</div>
+            <div className="text-[10px] text-slate-500">Station avg {medianSu.toFixed(1)}</div>
           )}
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Nights (28d)</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Night Shifts</div>
           <div className="text-base font-bold text-navy-900">{nights28}</div>
           {ledger && (
-            <div className="text-[10px] text-slate-500">Consec: {ledger.consec_nights}</div>
+            <div className="text-[10px] text-slate-500">In a row: {ledger.consec_nights}</div>
           )}
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">C-OFF Escrow</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Comp-Offs</div>
           <div className="text-base font-bold text-emerald-700">{escrowCoff}</div>
           <div className="text-[10px] text-slate-500">Available</div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">DOJ</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Joined On</div>
           <div className="text-xs font-bold text-navy-900 mt-1">{p?.doj || '—'}</div>
           <div className="text-[10px] text-slate-500">{p?.gender === 'F' ? 'Female' : 'Male'}</div>
         </div>
@@ -506,26 +506,26 @@ const StationDetailBody: React.FC<{
             {actual}
             <span className="text-xs font-normal text-slate-400"> / {sanctioned}</span>
           </div>
-          <div className="text-[10px] text-slate-500">+{auxHg} Aux HG</div>
+          <div className="text-[10px] text-slate-500">+{auxHg} Home Guards</div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-2.5">
           <div className="text-[10px] font-semibold uppercase text-slate-500">Available</div>
           <div className="text-base font-bold text-emerald-700">{seed?.available ?? '—'}</div>
-          <div className="text-[10px] text-slate-500">Deployed: {seed?.deployed ?? '—'}</div>
+          <div className="text-[10px] text-slate-500">On Duty: {seed?.deployed ?? '—'}</div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Open Drifts</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Mismatches</div>
           <div className={`text-base font-bold ${openDrifts > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
             {openDrifts}
           </div>
           <div className="text-[10px] text-slate-500">
-            {board?.conservation ? `Δ=${board.conservation.delta}` : 'Conservation'}
+            {openDrifts > 0 ? 'Needs fix' : 'All matched'}
           </div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Equity Gini</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Fairness</div>
           <div className="text-base font-bold text-navy-900">{gini.toFixed(2)}</div>
-          <div className="text-[10px] text-slate-500">Target ≤ 0.15</div>
+          <div className="text-[10px] text-slate-500">Lower is fairer</div>
         </div>
       </div>
 
@@ -672,7 +672,7 @@ const StationDetailBody: React.FC<{
           <div className="rounded-lg border border-slate-200 p-3 space-y-2">
             <div className="font-semibold text-navy-900 flex items-center gap-1.5">
               <Shield className="w-3.5 h-3.5 text-brass-700" />
-              Continuity Anchor Pins ({pins.length})
+              Fixed Station Posts ({pins.length})
             </div>
             {pins.length === 0 ? (
               <div className="text-slate-500">No continuity pins configured.</div>

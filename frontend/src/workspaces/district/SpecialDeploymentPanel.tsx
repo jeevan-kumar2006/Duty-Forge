@@ -264,7 +264,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
           <span className="text-slate-600">
             {kn
               ? 'ರಜೆ, ರೋಸ್ಟರ್ ಅಥವಾ ತುರ್ತು ಬದಲಾವಣೆಗಳಾದಾಗ ತಕ್ಷಣವೇ ನವೀಕರಿಸುತ್ತದೆ.'
-              : 'Auto-recalculates surplus & survival skeleton whenever leave, rosters, or incidents change.'}
+              : 'Updates automatically whenever leave, rosters, or emergencies change.'}
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -312,7 +312,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
         subtitle={
           kn
             ? 'ಕನಿಷ್ಠ ಠಾಣಾ ಭದ್ರತೆ (SHO + Sentry + ERSS) ಕಾಯ್ದುಕೊಂಡು ಹೆಚ್ಚುವರಿ ಸಿಬ್ಬಂದಿಯನ್ನು ನೈಜ ಸಮಯದಲ್ಲಿ ನಿಯೋಜಿಸಿ.'
-            : 'Draw surplus officers across stations while locking each station’s Survival Skeleton (SHO + Sentry + ERSS).'
+            : 'Pull extra staff from stations while keeping minimum station security (SHO + Sentry + ERSS) protected.'
         }
       >
         <div className="space-y-3 text-xs">
@@ -367,7 +367,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
             </div>
             <div>
               <label htmlFor="sd-transit" className="font-semibold text-slate-700 block mb-1">
-                Transit Buffer (hrs)
+                Travel Time (hrs)
               </label>
               <input
                 id="sd-transit"
@@ -424,7 +424,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
 
           {stations.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-slate-600 font-semibold">Donor Stations:</span>
+              <span className="text-slate-600 font-semibold">Pull Staff From:</span>
               <button
                 type="button"
                 onClick={() => setSelectedStationIds([])}
@@ -464,7 +464,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
               onClick={() => void runPreview()}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${simulating ? 'animate-spin' : ''}`} />
-              {simulating ? 'Calculating…' : 'Preview Live Allocation'}
+              {simulating ? 'Checking…' : 'Check Available Staff'}
             </Button>
             {canMutate && (
               <>
@@ -499,30 +499,31 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
               <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>
                 {plan.all_skeletons_locked
-                  ? 'All Survival Skeletons Locked (SHO + Sentry + ERSS)'
-                  : 'Skeleton Alert — Review Station Slack'}{' '}
-                · Drawn:{' '}
-                {Object.entries(plan.quota)
-                  .map(([k, q]) => `${plan.drawn_total[k] ?? 0}/${q} ${k}`)
+                  ? 'Minimum Station Staff Protected (SHO + Sentry + ERSS)'
+                  : 'Low Staff Warning — Check Station Balance'}{' '}
+                · Selected:{' '}
+                {Object.entries(plan.quota ?? {})
+                  .map(([k, q]) => `${plan.drawn_total?.[k] ?? 0}/${q} ${k}`)
                   .join(', ') || '0'}
               </span>
             </div>
-            <Badge tone="neutral">{plan.latency_ms.toFixed(1)} ms</Badge>
+            <Badge tone="neutral">{Number(plan.latency_ms ?? 0).toFixed(1)} ms</Badge>
           </div>
 
-          {plan.unmet.length > 0 && (
+          {(plan.unmet ?? []).length > 0 && (
             <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-xs text-amber-900 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <strong>Unmet Quota:</strong>{' '}
-                {plan.unmet.map((u) => `${u.count} ${u.rank} — ${u.reason}`).join(' | ')}
+                <strong>Short of Required Staff:</strong>{' '}
+                {(plan.unmet ?? []).map((u) => `${u.count} ${u.rank} — ${u.reason}`).join(' | ')}
               </div>
             </div>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {plan.stations.map((st) => {
+            {(plan.stations ?? []).map((st) => {
               const summary = stations.find((s) => s.station_id === st.station_id);
+              const drawnList = st.drawn ?? [];
               return (
                 <Card
                   key={st.station_id}
@@ -541,35 +542,35 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
                   actions={
                     <Badge tone={st.skeleton_locked ? 'success' : 'danger'}>
                       <Lock className="w-2.5 h-2.5" />
-                      {st.skeleton_locked ? 'Skeleton Locked' : 'Below Skeleton'}
+                      {st.skeleton_locked ? 'Minimum Safe' : 'Low Staff'}
                     </Badge>
                   }
                 >
                   <div className="grid grid-cols-4 gap-1.5 text-center text-xs mb-3 tabular-nums">
                     <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
-                      <div className="text-[10px] text-slate-500">Free</div>
+                      <div className="text-[10px] text-slate-500">Available</div>
                       <div className="font-bold text-navy-900">{st.free_before ?? st.actual}</div>
                     </div>
                     <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
-                      <div className="text-[10px] text-slate-500">Skeleton</div>
+                      <div className="text-[10px] text-slate-500">Min Needed</div>
                       <div className="font-bold text-navy-900">{st.skeleton_required}</div>
                     </div>
                     <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
-                      <div className="text-[10px] text-slate-500">Drawn</div>
-                      <div className="font-bold text-emerald-700">{st.drawn.length}</div>
+                      <div className="text-[10px] text-slate-500">Selected</div>
+                      <div className="font-bold text-emerald-700">{drawnList.length}</div>
                     </div>
                     <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
-                      <div className="text-[10px] text-slate-500">Post Slack</div>
+                      <div className="text-[10px] text-slate-500">Left Over</div>
                       <div className="font-bold text-navy-900">{st.post_harvest_slack}</div>
                     </div>
                   </div>
-                  {st.drawn.length === 0 ? (
+                  {drawnList.length === 0 ? (
                     <div className="text-xs text-slate-500 italic">
-                      0 drawn — protected to preserve station minimum strength.
+                      0 selected — kept at station to maintain minimum coverage.
                     </div>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
-                      {st.drawn.map((o) => (
+                      {drawnList.map((o) => (
                         <span
                           key={o.personnel_id}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-navy-50 border border-navy-200 text-[11px] font-mono text-navy-900"
@@ -587,7 +588,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
                             label={o.label}
                             className="font-mono font-semibold text-navy-900"
                           />
-                          <span className="text-slate-500">({o.su_28d.toFixed(1)} SU)</span>
+                          <span className="text-slate-500">({Number(o.su_28d ?? 0).toFixed(1)} load)</span>
                         </span>
                       ))}
                     </div>
@@ -601,16 +602,19 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
 
       {/* Active Persisted Special Deployments */}
       <Card
-        title={kn ? 'ಸಕ್ರಿಯ ವಿಶೇಷ ನಿಯೋಜನೆಗಳು' : `Active Special Deployments (${events.length})`}
-        subtitle="Real-time persisted deployment plans & committed officer draws synced across command sessions."
+        title={kn ? 'ಸಕ್ರಿಯ ವಿಶೇಷ ನಿಯೋಜನೆಗಳು' : `Scheduled Special Deployments (${events.length})`}
+        subtitle="Saved and deployed teams updated live across command screens."
       >
         {events.length === 0 ? (
           <div className="py-6 text-center text-xs text-slate-500">
-            No special deployments scheduled yet. Preview an allocation above and click <strong>Save Plan</strong> or <strong>Save &amp; Deploy</strong>.
+            No special deployments scheduled yet. Check available staff above and click <strong>Save Plan</strong> or <strong>Save &amp; Deploy</strong>.
           </div>
         ) : (
           <div className="space-y-2.5 text-xs">
-            {events.map((ev) => (
+            {events.map((ev) => {
+              const officers = ev.drawn_officers ?? [];
+              const quotaEntries = Object.entries(ev.quota ?? {});
+              return (
               <div
                 key={ev.id}
                 className="rounded-lg border border-slate-200 p-3 flex flex-col gap-2 bg-white hover:bg-slate-50/60"
@@ -620,7 +624,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-navy-900 text-sm">{ev.name}</span>
                       <Badge tone={ev.committed ? 'success' : 'warning'}>
-                        {ev.committed ? `Committed (${ev.draws_count} drawn)` : 'Planned'}
+                        {ev.committed ? `Deployed (${ev.draws_count ?? officers.length} staff)` : 'Draft Plan'}
                       </Badge>
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-slate-600">
@@ -635,11 +639,9 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
                         {new Date(ev.during_end).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
                       </span>
                       <span className="tabular-nums">
-                        Quota:{' '}
+                        Needed:{' '}
                         <strong>
-                          {Object.entries(ev.quota)
-                            .map(([k, v]) => `${v} ${k}`)
-                            .join(', ')}
+                          {quotaEntries.map(([k, v]) => `${v} ${k}`).join(', ') || '—'}
                         </strong>
                       </span>
                     </div>
@@ -651,7 +653,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
                       disabled={busyEventId === ev.id}
                       onClick={() => handleLoadIntoPreview(ev)}
                     >
-                      Re-check
+                      Check Again
                     </Button>
                     {canMutate && !ev.committed && (
                       <Button
@@ -661,7 +663,7 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
                         onClick={() => void handleCommitExisting(ev)}
                       >
                         <Send className="w-3 h-3" />
-                        Commit Now
+                        Deploy Now
                       </Button>
                     )}
                     {canMutate && (
@@ -678,9 +680,9 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
                   </div>
                 </div>
 
-                {ev.drawn_officers.length > 0 && (
+                {officers.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-1.5 border-t border-slate-100">
-                    {ev.drawn_officers.map((o) => (
+                    {officers.map((o) => (
                       <span
                         key={o.personnel_id}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-mono text-navy-900"
@@ -703,7 +705,8 @@ export const SpecialDeploymentPanel: React.FC<SpecialDeploymentPanelProps> = ({ 
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
