@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Play,
   Pin,
@@ -28,20 +28,14 @@ import type {
 } from '../../types/api';
 import { api, ApiError } from '../../api/client';
 import { useI18n } from '../../i18n';
-import { Badge, Button, Card, Drawer, Modal, StatTile } from '../../components/ui';
+import { Badge, Button, Card, StatTile, Tabs } from '../../components/ui';
+import { PersonnelLink } from '../../components/EntityPreview';
 import { DeploymentDonut, GiniIndicator, UnfilledFunnelChart } from '../../components/Charts';
+import { todayIst, addDaysIso } from '../../utils/date';
+import { WhyExplainDrawer } from './WhyExplainDrawer';
+import { OverrideModal } from './OverrideModal';
 
 type Tab = 'overview' | 'requirements' | 'roster' | 'unfilled' | 'approvals' | 'leaves' | 'settings';
-
-function todayIst(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-}
-
-function addDaysIso(iso: string, days: number): string {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
 
 interface CommandWorkspaceProps {
   stationId: number;
@@ -93,9 +87,18 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     currentStation?.rule_config_json ?? null,
   );
 
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   const flash = (kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
-    setTimeout(() => setToast(null), 4000);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
   };
 
   const loadAll = useCallback(async () => {
@@ -330,18 +333,18 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       counts[a.category] = (counts[a.category] ?? 0) + 1;
     }
     const palette: Record<string, string> = {
-      STATION: '#102a43',
-      BEAT_PATROL: '#c78a1e',
-      SPL_EMERGENCY: '#e11d48',
-      COURT: '#0284c7',
-      INVESTIGATION: '#7c3aed',
-      TRAINING: '#059669',
-      TRAFFIC: '#d97706',
+      STATION: 'var(--chart-station)',
+      BEAT_PATROL: 'var(--chart-patrol)',
+      SPL_EMERGENCY: 'var(--chart-emergency)',
+      COURT: 'var(--chart-court)',
+      INVESTIGATION: 'var(--chart-investigation)',
+      TRAINING: 'var(--chart-training)',
+      TRAFFIC: 'var(--chart-traffic)',
     };
     return Object.entries(counts).map(([k, v]) => ({
       label: k.replace('_', ' '),
       value: v,
-      color: palette[k] ?? '#64748b',
+      color: palette[k] ?? 'var(--chart-fallback)',
     }));
   }, [roster]);
 
@@ -393,40 +396,20 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
 
       {/* Sub-tabs + Generate CTA */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-        <div className="flex flex-wrap gap-1.5">
-          {tabs.map((item) => (
-            <button
-              key={item.key}
-              onClick={() => setTab(item.key)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold ${
-                tab === item.key
-                  ? 'bg-navy-900 text-white'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {item.icon}
-              {item.label}
-              {item.badge !== undefined && (
-                <span className="ml-0.5 rounded-full bg-amber-500 text-white text-[10px] px-1.5 tabular-nums">
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
+        <Tabs items={tabs} activeKey={tab} onChange={setTab} ariaLabel={t('nav.command')} />
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="date"
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
             aria-label="Roster start date"
-            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-navy-900"
+            className="rounded-md border border-slate-300 bg-white px-2.5 min-h-[34px] text-xs font-medium text-navy-900"
           />
           <select
             value={period}
             onChange={(e) => setPeriod(e.target.value as Roster['period'])}
             aria-label="Roster period"
-            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-navy-900"
+            className="rounded-md border border-slate-300 bg-white px-2.5 min-h-[34px] text-xs font-medium text-navy-900"
           >
             <option value="DAILY">Daily</option>
             <option value="WEEKLY">Weekly</option>
@@ -475,11 +458,12 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
             <Card title="Add Duty Requirement" subtitle="Define shift, dates, headcount, location, and priority (IST dates stored in UTC).">
               <form onSubmit={handleCreateRequirement} className="space-y-3 text-xs">
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Duty Template</label>
+                  <label htmlFor="req-template" className="font-semibold text-slate-700 block mb-1">Duty Template</label>
                   <select
+                    id="req-template"
                     value={reqForm.template_id}
                     onChange={(e) => setReqForm((f) => ({ ...f, template_id: Number(e.target.value) }))}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 bg-white"
                     required
                   >
                     {templates.map((tpl) => (
@@ -491,59 +475,64 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Start Date</label>
+                    <label htmlFor="req-start" className="font-semibold text-slate-700 block mb-1">Start Date</label>
                     <input
+                      id="req-start"
                       type="date"
                       value={reqForm.start_date}
                       onChange={(e) => setReqForm((f) => ({ ...f, start_date: e.target.value }))}
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
                       required
                     />
                   </div>
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">End Date</label>
+                    <label htmlFor="req-end" className="font-semibold text-slate-700 block mb-1">End Date</label>
                     <input
+                      id="req-end"
                       type="date"
                       value={reqForm.end_date}
                       onChange={(e) => setReqForm((f) => ({ ...f, end_date: e.target.value }))}
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
                       required
                     />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Headcount</label>
+                    <label htmlFor="req-headcount" className="font-semibold text-slate-700 block mb-1">Headcount</label>
                     <input
+                      id="req-headcount"
                       type="number"
                       min={1}
                       max={20}
                       value={reqForm.headcount}
                       onChange={(e) => setReqForm((f) => ({ ...f, headcount: Number(e.target.value) }))}
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
                       required
                     />
                   </div>
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Priority</label>
+                    <label htmlFor="req-priority" className="font-semibold text-slate-700 block mb-1">Priority</label>
                     <input
+                      id="req-priority"
                       type="number"
                       min={1}
                       max={100}
                       value={reqForm.priority}
                       onChange={(e) => setReqForm((f) => ({ ...f, priority: Number(e.target.value) }))}
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Location / Post Note</label>
+                  <label htmlFor="req-location" className="font-semibold text-slate-700 block mb-1">Location / Post Note</label>
                   <input
+                    id="req-location"
                     type="text"
                     value={reqForm.location}
                     onChange={(e) => setReqForm((f) => ({ ...f, location: e.target.value }))}
                     placeholder="e.g. Station Main Gate / Sector 2"
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
                   />
                 </div>
                 <Button type="submit" variant="primary" className="w-full">
@@ -768,42 +757,56 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                                 className={`border border-slate-200 border-l-[3px] ${heat} rounded p-1.5 hover:border-navy-400 transition-colors group`}
                               >
                                 <div className="flex items-start justify-between gap-1">
-                                  <button
-                                    onClick={() => setSelectedAssign(cell)}
-                                    className="text-left flex-1 min-w-0"
-                                    title="Open Why? Explainability"
-                                  >
+                                  <div className="text-left flex-1 min-w-0 min-h-[28px] py-0.5">
                                     <div className="font-bold text-navy-900 tabular-nums flex items-center gap-1 truncate">
-                                      {cell.pinned && <Pin className="w-2.5 h-2.5 text-brass-600 shrink-0" />}
-                                      {cell.dual_charge && <GitMerge className="w-2.5 h-2.5 text-amber-600 shrink-0" />}
-                                      <span>{cell.officer_label}</span>
+                                      {cell.pinned && <Pin className="w-3 h-3 text-brass-600 shrink-0" />}
+                                      {cell.dual_charge && <GitMerge className="w-3 h-3 text-amber-700 shrink-0" />}
+                                      <PersonnelLink
+                                        personnelId={cell.personnel_id}
+                                        seed={{
+                                          id: cell.personnel_id,
+                                          name_en: cell.officer_name,
+                                          label: cell.officer_label,
+                                          rank: cell.rank,
+                                          station_id: stationId,
+                                        }}
+                                        label={cell.officer_label}
+                                        className="font-bold text-navy-900 truncate"
+                                        stopPropagation
+                                      />
                                     </div>
                                     {cell.member_role && cell.member_role !== 'SOLO' && (
-                                      <div className="text-[9px] font-semibold text-navy-700 bg-navy-100/80 rounded px-1 mt-0.5 inline-block">
+                                      <div className="text-xs font-semibold text-navy-800 bg-navy-100/80 rounded px-1 mt-0.5 inline-block">
                                         {cell.member_role}
                                       </div>
                                     )}
-                                  </button>
+                                  </div>
                                   <button
+                                    type="button"
                                     onClick={() => openOverride(cell)}
-                                    className="p-0.5 rounded text-slate-400 hover:text-navy-900 hover:bg-slate-200"
+                                    className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded text-slate-600 hover:text-navy-900 hover:bg-slate-200 shrink-0"
+                                    aria-label={`Override ${cell.officer_label}`}
                                     title="Override member"
                                   >
-                                    <Edit3 className="w-3 h-3" />
+                                    <Edit3 className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
-                                <div className="flex items-center justify-between text-[9px] text-slate-500 mt-1 tabular-nums">
+                                <div className="flex items-center justify-between text-xs text-slate-600 mt-1 tabular-nums">
                                   <span>{cell.strain_su.toFixed(1)} SU</span>
-                                  <span className="flex items-center gap-0.5">
+                                  <span className="flex items-center gap-1">
                                     {cell.source !== 'ENGINE' && (
-                                      <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                                      <span className="px-1 rounded bg-amber-100 text-amber-900 font-bold">
                                         {cell.source === 'UNDERSTUDY' ? 'UND' : 'OVR'}
                                       </span>
                                     )}
-                                    <HelpCircle
-                                      className="w-2.5 h-2.5 text-slate-400 group-hover:text-navy-700 cursor-pointer"
+                                    <button
+                                      type="button"
                                       onClick={() => setSelectedAssign(cell)}
-                                    />
+                                      aria-label={`Explain assignment for ${cell.officer_label}`}
+                                      className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded text-slate-600 hover:text-navy-900 hover:bg-slate-200"
+                                    >
+                                      <HelpCircle className="w-3.5 h-3.5" />
+                                    </button>
                                   </span>
                                 </div>
                               </div>
@@ -957,10 +960,17 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                 >
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-navy-900">
-                        {lv.officer_label}
-                        {lv.officer_name ? ` — ${lv.officer_name}` : ''}
-                      </span>
+                      <PersonnelLink
+                        personnelId={lv.personnel_id}
+                        seed={{
+                          id: lv.personnel_id,
+                          name_en: lv.officer_name || lv.officer_label,
+                          label: lv.officer_label,
+                          station_id: lv.station_id,
+                        }}
+                        label={`${lv.officer_label}${lv.officer_name ? ` — ${lv.officer_name}` : ''}`}
+                        className="font-bold text-navy-900"
+                      />
                       <Badge tone="info">{lv.kind}</Badge>
                       <Badge
                         tone={
@@ -1012,57 +1022,63 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
             >
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Min Rest Hours (G5)</label>
+                  <label htmlFor="rule-min-rest" className="font-semibold text-slate-700 block mb-1">Min Rest Hours (G5)</label>
                   <input
+                    id="rule-min-rest"
                     type="number"
                     value={ruleDraft.min_rest_hours}
                     onChange={(e) => setRuleDraft({ ...ruleDraft, min_rest_hours: Number(e.target.value) })}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 tabular-nums"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Post-Night Rest (G6)</label>
+                  <label htmlFor="rule-post-night" className="font-semibold text-slate-700 block mb-1">Post-Night Rest (G6)</label>
                   <input
+                    id="rule-post-night"
                     type="number"
                     value={ruleDraft.post_night_rest_hours}
                     onChange={(e) => setRuleDraft({ ...ruleDraft, post_night_rest_hours: Number(e.target.value) })}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 tabular-nums"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Max Consec. Nights (G7)</label>
+                  <label htmlFor="rule-max-consec" className="font-semibold text-slate-700 block mb-1">Max Consec. Nights (G7)</label>
                   <input
+                    id="rule-max-consec"
                     type="number"
                     value={ruleDraft.max_consecutive_nights}
                     onChange={(e) => setRuleDraft({ ...ruleDraft, max_consecutive_nights: Number(e.target.value) })}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 tabular-nums"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Override Min Chars</label>
+                  <label htmlFor="rule-override-chars" className="font-semibold text-slate-700 block mb-1">Override Min Chars</label>
                   <input
+                    id="rule-override-chars"
                     type="number"
                     value={ruleDraft.override_reason_min_chars}
                     onChange={(e) => setRuleDraft({ ...ruleDraft, override_reason_min_chars: Number(e.target.value) })}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 tabular-nums"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">C-OFF Expiry (days)</label>
+                  <label htmlFor="rule-coff-expiry" className="font-semibold text-slate-700 block mb-1">C-OFF Expiry (days)</label>
                   <input
+                    id="rule-coff-expiry"
                     type="number"
                     value={ruleDraft.coff_expiry_days}
                     onChange={(e) => setRuleDraft({ ...ruleDraft, coff_expiry_days: Number(e.target.value) })}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 tabular-nums"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Min General Floor</label>
+                  <label htmlFor="rule-general-floor" className="font-semibold text-slate-700 block mb-1">Min General Floor</label>
                   <input
+                    id="rule-general-floor"
                     type="number"
                     value={ruleDraft.min_general_floor}
                     onChange={(e) => setRuleDraft({ ...ruleDraft, min_general_floor: Number(e.target.value) })}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 tabular-nums"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 tabular-nums"
                   />
                 </div>
               </div>
@@ -1071,11 +1087,12 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                 <div className="text-xs font-bold text-navy-900 mb-2">
                   {t('command.courtScaling')} (Confirmed default: SUN=0, SAT2=0, SAT4=1, HOLIDAY=0)
                 </div>
-                <div className="grid grid-cols-4 gap-2 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                   {(['SUN', 'SAT2', 'SAT4', 'HOLIDAY'] as const).map((k) => (
                     <div key={k} className="bg-slate-50 border border-slate-200 rounded p-2">
-                      <label className="block text-[10px] font-bold text-slate-500 mb-1">{k}</label>
+                      <label htmlFor={`rule-court-${k}`} className="block text-xs font-bold text-slate-600 mb-1">{k}</label>
                       <input
+                        id={`rule-court-${k}`}
                         type="number"
                         step="0.5"
                         min="0"
@@ -1087,7 +1104,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                             court_scaling: { ...ruleDraft.court_scaling, [k]: Number(e.target.value) },
                           })
                         }
-                        className="w-full rounded border border-slate-300 px-2 py-1 bg-white tabular-nums font-bold"
+                        className="w-full rounded border border-slate-300 px-2 py-1.5 bg-white tabular-nums font-bold"
                       />
                     </div>
                   ))}
@@ -1102,11 +1119,12 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                     .toFixed(2)}
                   ) — Override burden NEVER included
                 </div>
-                <div className="grid grid-cols-6 gap-2 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs">
                   {(['L', 'N', 'R', 'C', 'K', 'E'] as const).map((k) => (
                     <div key={k}>
-                      <label className="block text-[10px] font-bold text-slate-500 mb-1">{k}</label>
+                      <label htmlFor={`rule-weight-${k}`} className="block text-xs font-bold text-slate-600 mb-1">{k}</label>
                       <input
+                        id={`rule-weight-${k}`}
                         type="number"
                         step="0.05"
                         value={ruleDraft.weights[k]}
@@ -1116,7 +1134,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                             weights: { ...ruleDraft.weights, [k]: Number(e.target.value) },
                           })
                         }
-                        className="w-full rounded border border-slate-300 px-1.5 py-1 tabular-nums"
+                        className="w-full rounded border border-slate-300 px-2 py-1.5 tabular-nums"
                       />
                     </div>
                   ))}
@@ -1135,7 +1153,17 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                         <Pin className="w-3 h-3 text-brass-600" />
                         {p.post_label}
                       </div>
-                      <div className="text-slate-600">{p.officer_label}</div>
+                      <PersonnelLink
+                        personnelId={p.personnel_id}
+                        seed={{
+                          id: p.personnel_id,
+                          label: p.officer_label,
+                          station_id: p.station_id,
+                          pinned_post: p.post_label || p.post_code,
+                        }}
+                        label={p.officer_label}
+                        className="text-slate-600"
+                      />
                     </div>
                     <Badge tone={p.role === 'ANCHOR' ? 'brass' : 'info'}>{p.role}</Badge>
                   </div>
@@ -1167,240 +1195,28 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       )}
 
       {/* Why? Explainability Drawer */}
-      <Drawer
-        open={Boolean(selectedAssign)}
-        onClose={() => setSelectedAssign(null)}
-        title={t('command.whyTitle')}
-        subtitle={
-          selectedAssign
-            ? `${selectedAssign.tpl_name} • ${selectedAssign.date} • ${selectedAssign.officer_label}`
-            : ''
-        }
-      >
-        {selectedAssign && (
-          <>
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex items-center justify-between">
-              <div>
-                <div className="text-xs text-slate-500">Assigned Officer (Pass {selectedAssign.explain.pass})</div>
-                <div className="text-base font-bold text-navy-900">
-                  {selectedAssign.officer_label} — {selectedAssign.officer_name}
-                </div>
-                {selectedAssign.partner_label && (
-                  <div className="text-xs text-navy-700 font-semibold mt-0.5">
-                    Paired Partner: {selectedAssign.partner_label} (G12 Valid)
-                  </div>
-                )}
-              </div>
-              <div className="text-right">
-                <div className="text-[10px] uppercase text-slate-500">Score</div>
-                <div className="text-2xl font-bold text-emerald-700 tabular-nums">
-                  {selectedAssign.explain.score.toFixed(3)}
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <h4 className="text-xs font-bold uppercase text-navy-900 mb-2">
-                {t('command.passedGates')}
-              </h4>
-              <div className="space-y-1.5">
-                {Object.entries(selectedAssign.explain.gates).map(([gate, desc]) => (
-                  <div
-                    key={gate}
-                    className="flex items-center gap-2 text-xs bg-emerald-50/70 border border-emerald-200 rounded px-2.5 py-1.5"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span className="font-mono font-bold text-emerald-900">{gate}</span>
-                    <span className="text-emerald-800">{desc}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <h4 className="text-xs font-bold uppercase text-navy-900 mb-2">
-                {t('command.scoreBreakdown')}
-              </h4>
-              <div className="space-y-1.5 text-xs">
-                {Object.entries(selectedAssign.explain.terms).map(([term, val]) => (
-                  <div key={term} className="flex items-center gap-2">
-                    <span className="w-6 font-mono font-bold text-navy-900">{term}</span>
-                    <div className="flex-1 h-2 bg-slate-100 rounded overflow-hidden">
-                      <div
-                        className="h-full bg-navy-800 rounded"
-                        style={{ width: `${Math.min(100, val * 300)}%` }}
-                      />
-                    </div>
-                    <span className="w-12 text-right font-mono tabular-nums">{val.toFixed(3)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <h4 className="text-xs font-bold uppercase text-navy-900 mb-2">
-                {t('command.runnerUps')}
-              </h4>
-              <div className="space-y-2.5">
-                {selectedAssign.explain.runner_ups.map((ru) => (
-                  <div key={ru.id} className="border border-slate-200 rounded-lg p-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-navy-900">{ru.label ?? ru.id}</span>
-                      <span className="font-mono font-bold text-slate-700 tabular-nums">
-                        {ru.score.toFixed(3)}{' '}
-                        <span className="text-rose-600">
-                          ({(ru.score - selectedAssign.explain.score).toFixed(3)})
-                        </span>
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-1">{ru.why_lost}</div>
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {Object.entries(ru.delta).map(([k, d]) => (
-                        <span
-                          key={k}
-                          className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-mono text-[10px] font-semibold"
-                        >
-                          Δ{k}: {d > 0 ? `+${d.toFixed(2)}` : d.toFixed(2)}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="text-[10px] font-mono text-slate-400 border-t border-slate-200 pt-2">
-              engine v{selectedAssign.explain.engine_version} • rules v{selectedAssign.explain.rule_config_version} • hash {selectedAssign.explain.snapshot_hash.slice(0, 16)}…
-            </div>
-          </>
-        )}
-      </Drawer>
+      <WhyExplainDrawer assignment={selectedAssign} onClose={() => setSelectedAssign(null)} />
 
       {/* Override Modal */}
-      <Modal
-        open={Boolean(overrideTarget)}
+      <OverrideModal
+        target={overrideTarget}
+        candidates={candidates}
+        chosenCandId={chosenCandId}
+        onSelectCandidate={(id) => {
+          setChosenCandId(id);
+          setOverrideError(null);
+        }}
+        reasonCode={reasonCode}
+        onReasonCodeChange={setReasonCode}
+        reasonText={reasonText}
+        onReasonTextChange={setReasonText}
+        forceSoft={forceSoft}
+        onForceSoftChange={setForceSoft}
+        ruleDraft={ruleDraft}
+        overrideError={overrideError}
         onClose={() => setOverrideTarget(null)}
-        title={t('command.overrideTitle')}
-        subtitle={
-          overrideTarget
-            ? `Replacing ${overrideTarget.officer_label} on ${overrideTarget.tpl_name} (${overrideTarget.date}). Hard gates CANNOT be forced.`
-            : ''
-        }
-        footer={
-          <>
-            <Button onClick={() => setOverrideTarget(null)}>{t('app.cancel')}</Button>
-            <Button
-              variant="primary"
-              disabled={Boolean(chosenCand?.hard_gate_failed)}
-              onClick={handleSubmitOverride}
-            >
-              {t('command.submitOverride')}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3 text-xs">
-          <div>
-            <label className="font-semibold text-slate-700 block mb-1">Select Replacement Candidate</label>
-            <div className="space-y-1.5 max-h-48 overflow-y-auto">
-              {candidates.map((c) => (
-                <label
-                  key={c.personnel_id}
-                  className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer ${
-                    chosenCandId === c.personnel_id
-                      ? 'border-navy-700 bg-navy-50/50'
-                      : 'border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="cand"
-                    checked={chosenCandId === c.personnel_id}
-                    onChange={() => {
-                      setChosenCandId(c.personnel_id);
-                      setOverrideError(null);
-                    }}
-                    className="mt-0.5"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-navy-900">
-                        {c.label} — {c.name} ({c.rank})
-                      </span>
-                      <span className="font-mono text-[11px] tabular-nums">
-                        {c.eligible ? `Score ${c.score.toFixed(2)}` : 'BLOCKED'}
-                      </span>
-                    </div>
-                    {c.hard_gate_failed && (
-                      <div className="text-[11px] text-rose-700 font-semibold mt-0.5 flex items-center gap-1">
-                        <ShieldX className="w-3 h-3 shrink-0" />
-                        HARD GATE: {c.hard_gate_failed}
-                      </div>
-                    )}
-                    {c.soft_rule_warning && (
-                      <div className="text-[11px] text-amber-700 font-medium mt-0.5 flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        SOFT RULE: {c.soft_rule_warning}
-                      </div>
-                    )}
-                  </div>
-                </label>
-              ))}
-            </div>
-          </div>
-
-          {chosenCand?.soft_rule_warning && (
-            <label className="flex items-center gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded text-amber-900 font-medium">
-              <input
-                type="checkbox"
-                checked={forceSoft}
-                onChange={(e) => setForceSoft(e.target.checked)}
-              />
-              <span>{t('command.forceSoftRule')}</span>
-            </label>
-          )}
-
-          <div>
-            <label className="font-semibold text-slate-700 block mb-1">{t('command.reasonCode')}</label>
-            <select
-              value={reasonCode}
-              onChange={(e) => setReasonCode(e.target.value)}
-              className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
-            >
-              {(ruleDraft?.reason_codes ?? ['OPERATIONAL', 'MEDICAL', 'ADMIN_ORDER']).map((rc) => (
-                <option key={rc} value={rc}>
-                  {rc}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="font-semibold text-slate-700 block mb-1">
-              {t('command.reasonText', { min: ruleDraft?.override_reason_min_chars ?? 10 })}
-            </label>
-            <textarea
-              rows={2}
-              value={reasonText}
-              onChange={(e) => setReasonText(e.target.value)}
-              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
-              placeholder="Provide operational reason for this reassignment..."
-            />
-          </div>
-
-          {overrideError && (
-            <div
-              className={`rounded-md p-2.5 border font-medium ${
-                overrideError.hard
-                  ? 'bg-rose-50 border-rose-300 text-rose-800'
-                  : 'bg-amber-50 border-amber-300 text-amber-900'
-              }`}
-            >
-              {overrideError.msg}
-            </div>
-          )}
-        </div>
-      </Modal>
+        onSubmit={handleSubmitOverride}
+      />
     </div>
   );
 };

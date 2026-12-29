@@ -10,11 +10,18 @@ export const DeploymentDonut: React.FC<{
   const circumference = 2 * Math.PI * radius;
   let offset = 0;
 
+  const summaryText = slices.map((s) => `${s.label}: ${s.value}`).join(', ');
+
   return (
     <div className="flex flex-col sm:flex-row items-center gap-5">
       <div className="relative w-36 h-36 shrink-0">
-        <svg viewBox="0 0 140 140" className="w-full h-full -rotate-90">
-          <circle cx="70" cy="70" r={radius} fill="none" stroke="#f1f5f9" strokeWidth="18" />
+        <svg
+          viewBox="0 0 140 140"
+          className="w-full h-full -rotate-90"
+          role="img"
+          aria-label={`${totalLabel} distribution (${total} total): ${summaryText}`}
+        >
+          <circle cx="70" cy="70" r={radius} fill="none" stroke="var(--chart-track)" strokeWidth="18" />
           {slices.map((s) => {
             const pct = s.value / total;
             const dash = pct * circumference;
@@ -37,7 +44,7 @@ export const DeploymentDonut: React.FC<{
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
           <span className="text-xl font-bold text-navy-900 tabular-nums">{total}</span>
-          <span className="text-[10px] uppercase tracking-wide text-slate-500">{totalLabel}</span>
+          <span className="text-xs uppercase tracking-wide text-slate-600">{totalLabel}</span>
         </div>
       </div>
       <div className="grid grid-cols-2 gap-x-5 gap-y-2 text-xs flex-1 w-full">
@@ -68,7 +75,7 @@ export const UnfilledFunnelChart: React.FC<{ steps: UnfilledFunnelStep[] }> = ({
               <span className="font-medium text-slate-700">{step.stage}</span>
               <span className="tabular-nums flex items-center gap-2">
                 {step.drop > 0 && (
-                  <span className="text-[10px] font-semibold text-rose-600">−{step.drop}</span>
+                  <span className="text-xs font-semibold text-rose-700">−{step.drop}</span>
                 )}
                 <span className={`font-bold ${isLast && step.count === 0 ? 'text-rose-700' : 'text-navy-900'}`}>
                   {step.count}
@@ -104,34 +111,39 @@ export const BurdenScatterChart: React.FC<{ points: ForensicBurdenPoint[] }> = (
   const sy = (v: number) => h - pad - (v / maxVal) * (h - pad * 2);
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto bg-slate-50 rounded-lg border border-slate-200">
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      className="w-full h-auto bg-slate-50 rounded-lg border border-slate-200"
+      role="img"
+      aria-label={`Directional override burden scatter chart with ${points.length} personnel points`}
+    >
       {/* Diagonal equality line */}
       <line
         x1={pad}
         y1={h - pad}
         x2={w - pad}
         y2={pad}
-        stroke="#94a3b8"
+        stroke="var(--chart-grid)"
         strokeDasharray="4 4"
         strokeWidth="1"
       />
-      <text x={w - pad - 4} y={pad + 12} textAnchor="end" fontSize="9" fill="#64748b">
+      <text x={w - pad - 4} y={pad + 12} textAnchor="end" fontSize="11" fill="var(--chart-axis)">
         Neutral Δ = 0
       </text>
 
       {/* Axes */}
-      <line x1={pad} y1={h - pad} x2={w - pad} y2={h - pad} stroke="#475569" strokeWidth="1" />
-      <line x1={pad} y1={pad} x2={pad} y2={h - pad} stroke="#475569" strokeWidth="1" />
+      <line x1={pad} y1={h - pad} x2={w - pad} y2={h - pad} stroke="var(--chart-axis)" strokeWidth="1" />
+      <line x1={pad} y1={pad} x2={pad} y2={h - pad} stroke="var(--chart-axis)" strokeWidth="1" />
 
-      <text x={w / 2} y={h - 10} textAnchor="middle" fontSize="10" fill="#334155" fontWeight="600">
+      <text x={w / 2} y={h - 10} textAnchor="middle" fontSize="11" fill="var(--chart-label)" fontWeight="600">
         SU Removed by Overrides (Relieved ←)
       </text>
       <text
         x={14}
         y={h / 2}
         textAnchor="middle"
-        fontSize="10"
-        fill="#334155"
+        fontSize="11"
+        fill="var(--chart-label)"
         fontWeight="600"
         transform={`rotate(-90 14 ${h / 2})`}
       >
@@ -144,12 +156,12 @@ export const BurdenScatterChart: React.FC<{ points: ForensicBurdenPoint[] }> = (
         const cy = sy(p.su_added);
         const fill = p.flagged
           ? p.net_burden < 0
-            ? '#e11d48'
-            : '#d97706'
-          : '#1e3a5f';
+            ? 'var(--status-danger)'
+            : 'var(--status-warning)'
+          : 'var(--chart-neutral)';
         return (
           <g key={p.personnel_id}>
-            <circle cx={cx} cy={cy} r={p.flagged ? 7 : 5} fill={fill} fillOpacity={0.85} stroke="#fff" strokeWidth="1.5">
+            <circle cx={cx} cy={cy} r={p.flagged ? 7 : 5} fill={fill} fillOpacity={0.85} stroke="var(--bg-surface)" strokeWidth="1.5">
               <title>
                 {p.label} ({p.station_name}) — Added: {p.su_added} SU, Removed: {p.su_removed} SU, z={p.z_score}
               </title>
@@ -159,7 +171,7 @@ export const BurdenScatterChart: React.FC<{ points: ForensicBurdenPoint[] }> = (
                 x={cx + (cx > w * 0.65 ? -10 : 10)}
                 y={cy + 3}
                 textAnchor={cx > w * 0.65 ? 'end' : 'start'}
-                fontSize="9.5"
+                fontSize="11"
                 fontWeight="700"
                 fill={fill}
               >

@@ -56,12 +56,13 @@ export const LoginPage: React.FC = () => {
           </div>
           <div>
             <div className="text-sm font-bold tracking-wide">{t('app.title')}</div>
-            <div className="text-[11px] text-brass-300">{t('app.department')}</div>
+            <div className="text-xs text-brass-200">{t('app.department')}</div>
           </div>
         </div>
         <button
+          type="button"
           onClick={toggleLang}
-          className="inline-flex items-center gap-1.5 rounded border border-navy-700 bg-navy-900 hover:bg-navy-800 px-3 py-1 text-xs font-medium text-white"
+          className="inline-flex items-center gap-1.5 rounded border border-navy-700 bg-navy-900 hover:bg-navy-800 px-3 min-h-[36px] text-xs font-medium text-white"
         >
           <Globe className="w-3.5 h-3.5 text-brass-400" />
           {lang === 'en' ? 'ಕನ್ನಡ' : 'ENG'}
@@ -79,30 +80,34 @@ export const LoginPage: React.FC = () => {
               </Badge>
             </div>
             <h1 className="text-xl font-bold text-navy-900">{t('login.heading')}</h1>
-            <p className="text-xs text-slate-500 mt-1 mb-6">{t('login.subheading')}</p>
+            <p className="text-sm text-slate-600 mt-1 mb-6">{t('login.subheading')}</p>
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="login-username" className="block text-xs font-semibold text-slate-700 mb-1">
                   {t('login.username')}
                 </label>
                 <input
+                  id="login-username"
                   type="text"
+                  autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-navy-700 focus:ring-1 focus:ring-navy-700 outline-none"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-navy-700 focus-visible:outline-2 focus-visible:outline-navy-700"
                   required
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700 mb-1">
                   {t('login.password')}
                 </label>
                 <input
+                  id="login-password"
                   type="password"
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-navy-700 focus:ring-1 focus:ring-navy-700 outline-none"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-navy-700 focus-visible:outline-2 focus-visible:outline-navy-700"
                   required
                 />
               </div>
@@ -139,7 +144,7 @@ export const LoginPage: React.FC = () => {
               </Button>
             </form>
 
-            <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+            <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-600">
               <span className="flex items-center gap-1.5">
                 <Shield className="w-3.5 h-3.5 text-navy-700 shrink-0" />
                 <span>Role-based station &amp; district access</span>
@@ -151,7 +156,7 @@ export const LoginPage: React.FC = () => {
                   setError(null);
                   setNetworkFailed(false);
                 }}
-                className="inline-flex items-center gap-1 text-navy-800 hover:underline font-semibold"
+                className="inline-flex items-center gap-1 min-h-[32px] px-1 text-navy-800 hover:underline font-semibold"
               >
                 {offlineDemo ? (
                   <>
@@ -183,24 +188,24 @@ export const LoginPage: React.FC = () => {
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-brass-500/20 text-brass-300">
+                        <span className="text-xs font-bold uppercase px-1.5 py-0.5 rounded bg-brass-500/20 text-brass-200">
                           {item.user.role}
                         </span>
                         <span className="text-xs font-semibold text-white truncate">
                           {lang === 'kn' && item.user.name_kn ? item.user.name_kn : item.user.name_en}
                         </span>
                       </div>
-                      <div className="text-[11px] font-mono text-navy-300 mt-0.5">
+                      <div className="text-xs font-mono text-navy-200 mt-0.5">
                         {item.username}
                       </div>
                     </div>
-                    <ArrowRight className="w-4 h-4 text-navy-400 group-hover:text-brass-300 shrink-0" />
+                    <ArrowRight className="w-4 h-4 text-navy-300 group-hover:text-brass-300 shrink-0" />
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="mt-5 text-[10px] text-navy-300 border-t border-navy-800 pt-3">
+            <div className="mt-5 text-xs text-navy-200 border-t border-navy-800 pt-3">
               Shivamogga District Police • Station &amp; District Duty Management
             </div>
           </div>

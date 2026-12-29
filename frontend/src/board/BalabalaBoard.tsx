@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Printer } from 'lucide-react';
 import type { StationBoard, BoardBucketGroup } from '../types/api';
 import { useI18n } from '../i18n';
 import { Button } from '../components/ui';
+import { PersonnelLink, StationLink } from '../components/EntityPreview';
 
 interface BalabalaBoardProps {
   board: StationBoard;
@@ -10,17 +11,36 @@ interface BalabalaBoardProps {
   stationSelector?: React.ReactNode;
 }
 
-function formatChipsText(chips: BoardBucketGroup['chips'], noneText: string): string {
-  if (!chips || chips.length === 0) return noneText;
-  return chips
-    .map((c) => {
-      let s = c.label;
-      if (c.partner) s += ` + ${c.partner}`;
-      if (c.detail) s += ` (${c.detail})`;
-      return s;
-    })
-    .join(', ');
-}
+const ChipsCell: React.FC<{ chips: BoardBucketGroup['chips']; noneText: string }> = ({
+  chips,
+  noneText,
+}) => {
+  if (!chips || chips.length === 0) return <>{noneText}</>;
+  return (
+    <>
+      {chips.map((c, idx) => {
+        const suffix = `${c.partner ? ` + ${c.partner}` : ''}${c.detail ? ` (${c.detail})` : ''}`;
+        const hasRealId = Boolean(c.id && !c.id.startsWith('c-'));
+        return (
+          <React.Fragment key={`${c.id}-${idx}`}>
+            {idx > 0 && ', '}
+            {hasRealId ? (
+              <PersonnelLink
+                personnelId={c.id}
+                seed={{ id: c.id, label: c.label, current_status: c.status }}
+                label={c.label}
+                className="font-normal text-slate-900"
+              />
+            ) : (
+              <span>{c.label}</span>
+            )}
+            {suffix}
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
+};
 
 export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
   board,
@@ -29,32 +49,36 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
 }) => {
   const { lang, t } = useI18n();
 
-  const totals = board.strength.reduce(
-    (acc, r) => ({
-      sanctioned: acc.sanctioned + r.sanctioned,
-      actual: acc.actual + r.actual,
-      ood: acc.ood + r.ood,
-      vacant: acc.vacant + r.vacant,
-      present: acc.present + r.present,
-    }),
-    { sanctioned: 0, actual: 0, ood: 0, vacant: 0, present: 0 },
+  const totals = useMemo(
+    () =>
+      board.strength.reduce(
+        (acc, r) => ({
+          sanctioned: acc.sanctioned + r.sanctioned,
+          actual: acc.actual + r.actual,
+          ood: acc.ood + r.ood,
+          vacant: acc.vacant + r.vacant,
+          present: acc.present + r.present,
+        }),
+        { sanctioned: 0, actual: 0, ood: 0, vacant: 0, present: 0 },
+      ),
+    [board.strength],
   );
 
   const formattedDate = board.date.split('-').reverse().join('-');
-  const leaveLeft = board.on_leave.filter((g) =>
-    ['W/OFF', 'CL', 'EL', 'C-OFF'].includes(g.label_en),
-  );
-  const leaveRight = board.on_leave.filter(
-    (g) => !['W/OFF', 'CL', 'EL', 'C-OFF'].includes(g.label_en),
-  );
-
-  const nightHalf = Math.ceil(board.on_duty_night.length / 2);
-  const nightLeft = board.on_duty_night.slice(0, nightHalf);
-  const nightRight = board.on_duty_night.slice(nightHalf);
-
-  const dayHalf = Math.ceil(board.day_duty.length / 2);
-  const dayLeft = board.day_duty.slice(0, dayHalf);
-  const dayRight = board.day_duty.slice(dayHalf);
+  const { leaveLeft, leaveRight, nightLeft, nightRight, dayLeft, dayRight } = useMemo(() => {
+    const lLeft = board.on_leave.filter((g) => ['W/OFF', 'CL', 'EL', 'C-OFF'].includes(g.label_en));
+    const lRight = board.on_leave.filter((g) => !['W/OFF', 'CL', 'EL', 'C-OFF'].includes(g.label_en));
+    const nHalf = Math.ceil(board.on_duty_night.length / 2);
+    const dHalf = Math.ceil(board.day_duty.length / 2);
+    return {
+      leaveLeft: lLeft,
+      leaveRight: lRight,
+      nightLeft: board.on_duty_night.slice(0, nHalf),
+      nightRight: board.on_duty_night.slice(nHalf),
+      dayLeft: board.day_duty.slice(0, dHalf),
+      dayRight: board.day_duty.slice(dHalf),
+    };
+  }, [board.on_leave, board.on_duty_night, board.day_duty]);
 
   const hgText =
     board.aux_hg.length > 0
@@ -72,20 +96,21 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
           {onDateChange && (
             <input
               type="date"
+              aria-label={t('board.dateLabel')}
               value={board.date}
               onChange={(e) => onDateChange(e.target.value)}
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-navy-900"
+              className="rounded-md border border-slate-300 bg-white px-2.5 min-h-[36px] text-xs font-medium text-navy-900"
             />
           )}
           <span className="text-xs text-slate-600 tabular-nums">
-            Present: <strong className="text-navy-900">{totals.present}</strong> / Actual:{' '}
-            <strong className="text-navy-900">{totals.actual}</strong> (Sanctioned:{' '}
+            {t('board.present')}: <strong className="text-navy-900">{totals.present}</strong> / {t('board.actual')}:{' '}
+            <strong className="text-navy-900">{totals.actual}</strong> ({t('board.sanctioned')}:{' '}
             {totals.sanctioned})
           </span>
         </div>
-        <Button variant="primary" onClick={() => window.print()}>
+        <Button type="button" variant="primary" onClick={() => window.print()}>
           <Printer className="w-3.5 h-3.5" />
-          Print Single-Page A4
+          {t('app.printA4')}
         </Button>
       </div>
 
@@ -94,12 +119,30 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
         {/* Top Station & Date Bar */}
         <div className="grid grid-cols-2 border-b-2 border-slate-900 bg-slate-100 px-3 py-1.5 font-bold text-xs sm:text-sm">
           <div>
-            {board.station_name_kn}
-            {lang === 'en' && (
-              <span className="ml-1.5 text-xs font-normal text-slate-600">
-                ({board.station_name_en})
-              </span>
-            )}
+            <StationLink
+              stationId={board.station_id}
+              seed={{
+                station_id: board.station_id,
+                code: board.station_code,
+                name_en: board.station_name_en,
+                name_kn: board.station_name_kn,
+                sanctioned: totals.sanctioned,
+                actual: totals.actual,
+                vacant: totals.vacant,
+                open_drifts: board.drifts.length,
+              }}
+              label={
+                <>
+                  {board.station_name_kn}
+                  {lang === 'en' && (
+                    <span className="ml-1.5 text-xs font-normal text-slate-600">
+                      ({board.station_name_en})
+                    </span>
+                  )}
+                </>
+              }
+              className="font-bold text-slate-900"
+            />
           </div>
           <div className="text-right tabular-nums">
             ದಿನಾಂಕ: {formattedDate}
@@ -128,11 +171,11 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
           </div>
 
           {/* Right: 5-Row Strength Matrix */}
-          <div className="md:col-span-8">
-            <div className="bg-slate-100 border-b border-slate-700 px-2 py-1 text-[11px] font-bold text-center">
+          <div className="md:col-span-8 overflow-x-auto">
+            <div className="bg-slate-100 border-b border-slate-700 px-2 py-1 text-xs font-bold text-center">
               ಅಧಿಕಾರಿ ಮತ್ತು ಸಿಬ್ಬಂದಿಯವರ ಬಲಾಬಲ
             </div>
-            <table className="w-full text-[11px] text-center border-collapse tabular-nums">
+            <table className="w-full text-xs text-center border-collapse tabular-nums">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-700">
                   <th className="py-0.5 px-1.5 border-r border-slate-400 w-7">ಕ್ರ.ಸಂ</th>
@@ -229,7 +272,7 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                     {g.label_en}
                   </td>
                   <td className="px-2 py-0.5 tabular-nums">
-                    {formatChipsText(g.chips, t('board.none'))}
+                    <ChipsCell chips={g.chips} noneText={t('board.none')} />
                   </td>
                 </tr>
               ))}
@@ -251,7 +294,7 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                       {g.label_en}
                     </td>
                     <td className="px-2 py-0.5 tabular-nums">
-                      {formatChipsText(g.chips, t('board.none'))}
+                      <ChipsCell chips={g.chips} noneText={t('board.none')} />
                     </td>
                   </tr>
                 ))}
@@ -265,7 +308,7 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                       {g.label_en}
                     </td>
                     <td className="px-2 py-0.5 tabular-nums">
-                      {formatChipsText(g.chips, t('board.none'))}
+                      <ChipsCell chips={g.chips} noneText={t('board.none')} />
                     </td>
                   </tr>
                 ))}
@@ -288,7 +331,7 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                       {g.label_en}
                     </td>
                     <td className="px-2 py-0.5 tabular-nums">
-                      {formatChipsText(g.chips, t('board.none'))}
+                      <ChipsCell chips={g.chips} noneText={t('board.none')} />
                     </td>
                   </tr>
                 ))}
@@ -302,7 +345,7 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                       {g.label_en}
                     </td>
                     <td className="px-2 py-0.5 tabular-nums">
-                      {formatChipsText(g.chips, t('board.none'))}
+                      <ChipsCell chips={g.chips} noneText={t('board.none')} />
                     </td>
                   </tr>
                 ))}
@@ -325,7 +368,7 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                       {g.label_en}
                     </td>
                     <td className="px-2 py-0.5 tabular-nums">
-                      {formatChipsText(g.chips, t('board.none'))}
+                      <ChipsCell chips={g.chips} noneText={t('board.none')} />
                     </td>
                   </tr>
                 ))}
@@ -339,7 +382,7 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                       {g.label_en}
                     </td>
                     <td className="px-2 py-0.5 tabular-nums">
-                      {formatChipsText(g.chips, t('board.none'))}
+                      <ChipsCell chips={g.chips} noneText={t('board.none')} />
                     </td>
                   </tr>
                 ))}

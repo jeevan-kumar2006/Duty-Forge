@@ -1,14 +1,16 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Plus, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { api, rawRequest, ApiError } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { useEntityInspector, summaryToPreviewSeed } from '../../context/EntityInspectorContext';
 import { useI18n } from '../../i18n';
+import { Button } from '../../components/ui';
+import { StationLink } from '../../components/EntityPreview';
 import type { DistrictStationSummary } from '../../types/api';
 
 const DistrictMap = lazy(()=>import('./DistrictMap'));
-const field = 'rounded-md border border-slate-300 bg-white px-3 py-2 min-w-0 text-sm';
-const button = 'inline-flex items-center justify-center gap-1 rounded-md bg-navy-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50 hover:bg-slate-700';
-const link = 'text-sky-800 font-semibold underline underline-offset-2';
+const field = 'rounded-md border border-slate-300 bg-white px-3 min-h-[36px] py-1.5 min-w-0 text-xs';
+const link = 'inline-flex items-center gap-1 min-h-[32px] px-1 text-navy-800 font-semibold underline underline-offset-2 hover:text-navy-950';
 type Point = [number,number];
 export type Incident = {
   id:string; station_id:number; category:string; priority:string; description:string; location:string;
@@ -33,10 +35,11 @@ async function loadQueue() {
 }
 
 export function ResponseDesk({district,stationId,onGrid}:Props) {
-  const {user}=useAuth();
-  const {lang}=useI18n();
+  const {user, offlineDemo}=useAuth();
+  const {openStation} = useEntityInspector();
+  const {lang, t}=useI18n();
   const kn=lang==='kn';
-  const demo=localStorage.getItem('df_access_token')?.startsWith('demo-jwt-');
+  const demo=offlineDemo;
   const responder=user?.role==='PERSONNEL';
   const intake=!demo && !responder && import.meta.env.VITE_INCIDENT_INTAKE!=='false';
   const [stations,setStations]=useState<DistrictStationSummary[]>([]);
@@ -152,16 +155,16 @@ export function ResponseDesk({district,stationId,onGrid}:Props) {
   const count=filters.filter(s=>s.latitude!=null && s.longitude!=null).length;
   const eligible=options.filter(p=>!p.conflict);
   const createButton=intake && !!selected && !draft &&
-    <button className={button} disabled={busy} onClick={()=>{setDraft(true);setId('');setFailure('')}}>
-      <Plus size={14}/>{kn?'ಘಟನೆ ದಾಖಲಿಸಿ':'New incident'}</button>;
+    <Button type="button" variant="primary" size="sm" disabled={busy} onClick={()=>{setDraft(true);setId('');setFailure('')}}>
+      <Plus size={14}/>{kn?'ಘಟನೆ ದಾಖಲಿಸಿ':'New incident'}</Button>;
 
-  return <section className="no-print rounded-xl border bg-white text-sm text-slate-800 overflow-hidden">
-    <header className="flex flex-wrap items-center justify-between gap-3 p-4 border-b">
+  return <section className="no-print rounded-xl border border-slate-200 bg-white shadow-sm text-sm text-slate-800 overflow-hidden">
+    <header className="flex flex-wrap items-center justify-between gap-3 p-4 border-b border-slate-200">
       <h2 className="font-bold text-navy-900 flex gap-2 items-center"><AlertTriangle size={17} className="text-amber-700"/>
         {responder?'My emergency responses':district?(kn?'ಜಿಲ್ಲಾ ನಕ್ಷೆ':'District response'):'Station emergencies'}</h2>
-      <div className="flex gap-3 items-center text-xs text-slate-600">
+      <div className="flex flex-wrap gap-3 items-center text-xs text-slate-600">
         {demo?'Offline demo · read only':sync?'Last sync '+sync:'Connecting…'}
-        <button className={link} onClick={()=>refresh(v=>v+1)}><RefreshCw className="inline" size={13}/> Refresh</button>
+        <button type="button" className={link} onClick={()=>refresh(v=>v+1)}><RefreshCw className="inline" size={13}/> {t('app.refresh')}</button>
         {!district && createButton}
       </div>
     </header>
@@ -180,26 +183,49 @@ export function ResponseDesk({district,stationId,onGrid}:Props) {
       </fieldset>
       <div className={import.meta.env.VITE_DISTRICT_MAP!=='false' && import.meta.env.VITE_MAPBOX_ACCESS_TOKEN?.startsWith('pk.') ? 'grid lg:grid-cols-[minmax(0,1fr)_310px] gap-4' : 'space-y-3'}>
         <div>
-          {draft && <p className="bg-blue-50 p-2">Click the map to place a pin or enter a location below.</p>}
+          {draft && <p className="bg-navy-50 border border-navy-200 text-navy-900 rounded-md p-2 text-xs">Click the map to place a pin or enter a location below.</p>}
           {sync && import.meta.env.VITE_DISTRICT_MAP==='false' && <p>Map disabled · Use the station list.</p>}
           {sync && import.meta.env.VITE_DISTRICT_MAP!=='false' && <Suspense fallback={<p>Loading map…</p>}>
             <DistrictMap stations={filters} incidents={shown.filter(active)} selected={selected} focus={item}
-              picking={draft} pin={pin} pick={setPin} selectStation={chooseStation} selectIncident={chooseIncident}/>
+              picking={draft} pin={pin} pick={setPin} selectStation={chooseStation} selectIncident={chooseIncident}
+              canCreateIncident={intake && !draft && !busy}
+              onMoreInfo={(s) => openStation(s.station_id, summaryToPreviewSeed(s))}
+              onNewIncident={(s) => {
+                setSelected(s.station_id);
+                setDraft(true);
+                setId('');
+                setFailure('');
+              }}/>
           </Suspense>}
         </div>
         <div className={import.meta.env.VITE_MAPBOX_ACCESS_TOKEN?.startsWith('pk.') ? 'space-y-2' : 'grid sm:grid-cols-2 gap-2'}>
           {!filters.length && sync && <p>{stations.length?'No matching stations':'No authorized stations'}</p>}
-          {filters.map(s=><button key={s.station_id} disabled={draft || busy} aria-pressed={selected===s.station_id}
-            className={'w-full text-left border p-3 rounded-lg '+(selected===s.station_id?'border-sky-700 bg-sky-50':'hover:bg-slate-50')}
+          {filters.map(s=><button type="button" key={s.station_id} disabled={draft || busy} aria-pressed={selected===s.station_id}
+            className={'w-full text-left border p-3 rounded-lg '+(selected===s.station_id?'border-navy-800 bg-navy-50':'border-slate-200 hover:bg-slate-50')}
             onClick={()=>chooseStation(s.station_id)}>
             <strong>{name(s)}</strong>
             <span className="block text-xs mt-1">{s.actual} actual / {s.sanctioned} sanctioned · {Math.abs(s.vacant)} {s.vacant<0?'surplus':'vacant'}</span>
             <span className="text-xs text-slate-600">{s.open_incident_count??'—'} active incidents {s.latitude==null?' · Location unavailable':''}</span>
           </button>)}
           {station && <div className="p-3 bg-slate-50 rounded-lg space-y-2 text-xs">
-            <strong>{name(station)}</strong>
+            <StationLink
+              stationId={station.station_id}
+              seed={summaryToPreviewSeed(station)}
+              label={<strong>{name(station)}</strong>}
+            />
             <p>{station.deficit} unfilled duties · {station.open_drifts} open drifts · Deployed {station.deployed??'N/A'}</p>
-            <div className="flex flex-wrap gap-3">{createButton}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={draft || busy}
+                onClick={() => openStation(station.station_id, summaryToPreviewSeed(station))}
+              >
+                More Info
+                <ChevronRight size={13} />
+              </Button>
+              {createButton}
               <button className={link} disabled={draft || busy} onClick={()=>onGrid?.(station.station_id)}>View station in grid</button>
             </div>
           </div>}
@@ -219,8 +245,8 @@ export function ResponseDesk({district,stationId,onGrid}:Props) {
         <input className={field} aria-label="Description" placeholder="Incident description" name="description" required maxLength={2000}/>
         {pin && <button type="button" className={link} onClick={()=>setPin(undefined)}>Remove pin ({pin[1].toFixed(5)}, {pin[0].toFixed(5)})</button>}
       </fieldset>
-      <button disabled={busy} className={button}>Record incident</button>
-      <button disabled={busy} type="button" className="ml-4" onClick={()=>{setDraft(false);setPin(undefined);setFailure('')}}>Cancel</button>
+      <Button type="submit" variant="primary" disabled={busy}>Record incident</Button>
+      <Button type="button" variant="secondary" disabled={busy} className="ml-2" onClick={()=>{setDraft(false);setPin(undefined);setFailure('')}}>{t('app.cancel')}</Button>
     </form>}
     {!demo && !draft && <div className="border-t grid lg:grid-cols-2">
       <div className="p-4 space-y-2">
@@ -254,7 +280,7 @@ export function ResponseDesk({district,stationId,onGrid}:Props) {
             <select className={field} aria-label="Response duration" value={hours} onChange={e=>{setHours(+e.target.value);setWindowData(undefined)}}>
               {[1,2,4,8,12].map(n=><option key={n} value={n}>{n} h from now</option>)}
             </select>
-            <button className={button} onClick={find}>Find responders</button>
+            <Button type="button" variant="primary" onClick={find}>Find responders</Button>
           </div>
           {windowData && <>
             <details><summary className="cursor-pointer">{options.length-eligible.length} unavailable · View conflicts</summary>
@@ -264,16 +290,16 @@ export function ResponseDesk({district,stationId,onGrid}:Props) {
               <select aria-label="Responder" className={field} value={person} onChange={e=>setPerson(e.target.value)}>
                 <option value="">Choose responder</option>{eligible.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <button disabled={!person} className={button} onClick={()=>save('/'+iid+'/assign',{...windowData,responder_id:person,expected_version:item.version})}>Assign</button>
+              <Button type="button" variant="primary" disabled={!person} onClick={()=>save('/'+iid+'/assign',{...windowData,responder_id:person,expected_version:item.version})}>Assign</Button>
             </div> : <button className={link} disabled={history.some(h=>h.status==='Escalated')} onClick={()=>step('Escalated')}>No eligible responder · Escalate to SP</button>}
           </>}
         </>}
-        {responder && item.status==='Assigned' && <button className={button} onClick={()=>step('Acknowledged')}>Acknowledge</button>}
-        {responder && item.status==='Acknowledged' && <button className={button} onClick={()=>step('Responding')}>Start response</button>}
+        {responder && item.status==='Assigned' && <Button type="button" variant="primary" onClick={()=>step('Acknowledged')}>Acknowledge</Button>}
+        {responder && item.status==='Acknowledged' && <Button type="button" variant="primary" onClick={()=>step('Responding')}>Start response</Button>}
         {!responder && active(item) && <div className="flex gap-3 flex-wrap">
           <input className={field} value={note} maxLength={2000} aria-label="Closure note" placeholder="Resolution or cancellation reason" onChange={e=>setNote(e.target.value)}/>
-          {item.status==='Responding' && <button className={button} disabled={!note.trim()} onClick={()=>step('Resolved')}>Resolve</button>}
-          <button className="text-rose-800 text-xs font-semibold" disabled={!note.trim()} onClick={()=>step('Cancelled')}>Cancel incident</button>
+          {item.status==='Responding' && <Button type="button" variant="primary" disabled={!note.trim()} onClick={()=>step('Resolved')}>Resolve</Button>}
+          <Button type="button" variant="danger" size="sm" disabled={!note.trim()} onClick={()=>step('Cancelled')}>Cancel incident</Button>
         </div>}
         <ol className="text-xs text-slate-600 space-y-1">{history.map(h=><li key={h.id}>{stamp(h.at)} · {h.status}</li>)}</ol>
       </fieldset>}

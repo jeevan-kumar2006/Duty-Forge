@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Building2,
@@ -89,6 +89,34 @@ export const AppShell: React.FC<AppShellProps> = ({
   const { lang, toggleLang, t } = useI18n();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotifOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [notifOpen]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [sidebarOpen]);
 
   const unread = notifications.filter((n) => !n.read).length;
   const allowedWorkspaces = user ? allowedWorkspacesForRole(user.role, user) : [];
@@ -99,9 +127,26 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-navy-900 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          className="no-print fixed inset-0 z-30 bg-slate-900/50 lg:hidden"
+          aria-hidden="true"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
       {/* Sidebar */}
       <aside
-        className={`no-print fixed lg:static inset-y-0 left-0 z-40 w-60 bg-navy-950 text-navy-100 flex flex-col border-r border-navy-800 transition-transform lg:translate-x-0 ${
+        aria-label="Primary navigation"
+        className={`no-print fixed lg:sticky lg:top-0 lg:h-screen inset-y-0 left-0 z-40 w-60 bg-navy-950 text-navy-100 flex flex-col border-r border-navy-800 transition-transform lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -112,19 +157,21 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
             <div>
               <div className="text-sm font-bold text-white leading-tight">Duty Forge</div>
-              <div className="text-[10px] text-brass-300 tracking-wide">SHIVAMOGGA POLICE</div>
+              <div className="text-xs text-brass-200 tracking-wide">SHIVAMOGGA POLICE</div>
             </div>
           </div>
           <button
-            className="lg:hidden text-navy-300 hover:text-white"
+            type="button"
+            aria-label="Close navigation menu"
+            className="lg:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-md text-navy-200 hover:text-white hover:bg-navy-900"
             onClick={() => setSidebarOpen(false)}
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <nav className="flex-1 px-2.5 py-4 space-y-1">
-          <div className="px-2.5 pb-1.5 text-[10px] uppercase tracking-wider text-navy-400 font-semibold">
+        <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-1">
+          <div className="px-2.5 pb-1.5 text-xs uppercase tracking-wider text-navy-300 font-semibold">
             Workspaces
           </div>
           {visibleWorkspaceItems.map((item) => {
@@ -132,36 +179,38 @@ export const AppShell: React.FC<AppShellProps> = ({
             return (
               <button
                 key={item.key}
+                type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   onSelectWorkspace(item.key);
                   setSidebarOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left ${
+                className={`w-full flex items-center gap-2.5 px-3 min-h-[40px] rounded-md text-xs font-medium transition-colors text-left ${
                   active
-                    ? 'bg-navy-800 text-white border-l-2 border-brass-400'
-                    : 'text-navy-200 hover:bg-navy-900 hover:text-white'
+                    ? 'bg-navy-800 text-white ring-1 ring-brass-400/60'
+                    : 'text-navy-100 hover:bg-navy-900 hover:text-white'
                 }`}
               >
-                <span className={active ? 'text-brass-400' : 'text-navy-400'}>{item.icon}</span>
+                <span className={active ? 'text-brass-300' : 'text-navy-300'}>{item.icon}</span>
                 <span className="truncate">{t(item.labelKey)}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-3 border-t border-navy-800 text-[11px] space-y-2">
+        <div className="p-3 border-t border-navy-800 text-xs space-y-2">
           <div className="bg-navy-900 rounded-md p-2.5 border border-navy-800">
             <div className="font-semibold text-white truncate">
               {lang === 'kn' && user?.name_kn ? user.name_kn : user?.name_en}
             </div>
-            <div className="text-[10px] text-brass-300 mt-0.5">
+            <div className="text-xs text-brass-200 mt-0.5">
               {user ? t(`roles.${user.role}`) : ''}
             </div>
             {(user?.acting_for_name || user?.acting_for) && (
-              <div className="text-[10px] text-amber-300 mt-1 space-y-0.5">
+              <div className="text-xs text-amber-200 mt-1 space-y-0.5">
                 <div>Acting for: {user.acting_for_name ?? user.acting_for}</div>
                 {user.acting_until && (
-                  <div className="text-[9px] text-amber-200/90 tabular-nums">
+                  <div className="text-xs text-amber-100 tabular-nums">
                     Expires: {new Date(user.acting_until).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
                   </div>
                 )}
@@ -174,7 +223,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               setSidebarOpen(false);
               void logout();
             }}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs text-navy-200 hover:bg-navy-900 hover:text-white border border-navy-800 cursor-pointer"
+            className="w-full flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-md text-xs text-navy-100 hover:bg-navy-900 hover:text-white border border-navy-800 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             {t('app.logout')}
@@ -185,17 +234,20 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="no-print sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="no-print sticky top-0 z-30 min-h-[56px] py-1.5 bg-white border-b border-slate-200 px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
-              className="lg:hidden p-1.5 rounded hover:bg-slate-100 text-slate-600"
+              type="button"
+              aria-label="Open navigation menu"
+              aria-expanded={sidebarOpen}
+              className="lg:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-md hover:bg-slate-100 text-slate-700"
               onClick={() => setSidebarOpen(true)}
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500">
+            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-600">
               <span className="font-semibold text-navy-900">{t('app.department')}</span>
-              <span>/</span>
+              <span aria-hidden="true">/</span>
               <span className="text-slate-700 font-medium">{t(`nav.${activeWorkspace}`)}</span>
             </div>
           </div>
@@ -206,8 +258,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               <select
                 value={stationId}
                 onChange={(e) => onStationChange(Number(e.target.value))}
-                className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-navy-900 max-w-[190px]"
-                aria-label="Station"
+                className="rounded-md border border-slate-300 bg-slate-50 px-2.5 min-h-[38px] text-xs font-medium text-navy-900 max-w-[165px] sm:max-w-[200px]"
+                aria-label={t('app.station')}
               >
                 {stations.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -219,8 +271,9 @@ export const AppShell: React.FC<AppShellProps> = ({
 
             {/* Bilingual Toggle */}
             <button
+              type="button"
               onClick={toggleLang}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1 text-xs font-semibold text-navy-900"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 px-2.5 min-h-[38px] text-xs font-semibold text-navy-900"
               title="Toggle Kannada / English"
             >
               <Globe className="w-3.5 h-3.5 text-brass-600" />
@@ -228,42 +281,54 @@ export const AppShell: React.FC<AppShellProps> = ({
             </button>
 
             {/* Notifications Bell */}
-            <div className="relative">
+            <div className="relative" ref={notifRef}>
               <button
+                type="button"
                 onClick={() => setNotifOpen((o) => !o)}
-                className="relative p-1.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700"
-                aria-label="Notifications"
+                className="relative min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700"
+                aria-label={`${t('nav.notifications')}${unread > 0 ? ` (${unread} unread)` : ''}`}
+                aria-expanded={notifOpen}
+                aria-haspopup="true"
               >
                 <Bell className="w-4 h-4" />
                 {unread > 0 && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-700 text-white text-xs font-bold flex items-center justify-center tabular-nums leading-none">
                     {unread}
                   </span>
                 )}
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden">
+                <div
+                  role="region"
+                  aria-label={t('nav.notifications')}
+                  className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-1rem))] bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden"
+                >
                   <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                     <span className="text-xs font-bold text-navy-900">{t('nav.notifications')}</span>
                     <Badge tone="neutral">{unread} unread</Badge>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
-                    {notifications.map((n) => (
-                      <button
-                        key={n.id}
-                        onClick={() => onMarkRead(n.id)}
-                        className={`w-full text-left px-3 py-2.5 hover:bg-slate-50 ${
-                          n.read ? 'opacity-70' : 'bg-sky-50/40'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-navy-900">{n.title}</span>
-                          <span className="text-[10px] text-slate-400">{n.created_at}</span>
-                        </div>
-                        <p className="text-[11px] text-slate-600 mt-0.5">{n.body}</p>
-                      </button>
-                    ))}
+                    {notifications.length === 0 ? (
+                      <div className="px-3 py-4 text-xs text-slate-600 text-center">No notifications.</div>
+                    ) : (
+                      notifications.map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => onMarkRead(n.id)}
+                          className={`w-full text-left px-3 py-2.5 hover:bg-slate-50 ${
+                            n.read ? 'opacity-75' : 'bg-navy-50/50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-navy-900">{n.title}</span>
+                            <span className="text-xs text-slate-600 tabular-nums shrink-0">{n.created_at}</span>
+                          </div>
+                          <p className="text-xs text-slate-700 mt-0.5">{n.body}</p>
+                        </button>
+                      ))
+                    )}
                   </div>
                 </div>
               )}
@@ -273,9 +338,9 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Offline Demo Indicator */}
         {offlineDemo && (
-          <div className="no-print bg-amber-50 border-b border-amber-200 px-4 py-1.5 flex items-center justify-between text-xs text-amber-900">
+          <div className="no-print bg-amber-50 border-b border-amber-200 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
             <span className="flex items-center gap-1.5 font-medium">
-              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
               <strong>{t('app.offlineDemo')}:</strong> {t('app.offlineHint')}
             </span>
             <Badge tone="warning">{t('app.syntheticBadge')}</Badge>
@@ -284,7 +349,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Role First-Action Context Bar */}
         {user && ROLE_FIRST_ACTION[user.role] && (
-          <div className="no-print bg-slate-100/80 border-b border-slate-200 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700">
+          <div className="no-print bg-slate-100/80 border-b border-slate-200 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
             <span className="font-medium">
               {lang === 'kn' ? ROLE_FIRST_ACTION[user.role].kn : ROLE_FIRST_ACTION[user.role].en}
             </span>
@@ -297,7 +362,9 @@ export const AppShell: React.FC<AppShellProps> = ({
         )}
 
         {/* Workspace Content */}
-        <main className="flex-1 p-4 md:p-5 max-w-[1600px] w-full mx-auto">{children}</main>
+        <main id="main-content" tabIndex={-1} className="flex-1 p-4 md:p-5 max-w-[1600px] w-full mx-auto outline-none">
+          {children}
+        </main>
       </div>
     </div>
   );

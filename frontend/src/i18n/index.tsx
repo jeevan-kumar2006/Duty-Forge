@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useCallback, useMemo, useEffect } from 'react';
 import en from './en.json';
 import kn from './kn.json';
 
@@ -26,10 +26,13 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return saved === 'kn' || saved === 'en' ? saved : 'en';
   });
 
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
   const setLang = useCallback((l: Lang) => {
     setLangState(l);
     localStorage.setItem('df_lang', l);
-    document.documentElement.lang = l;
   }, []);
 
   const toggleLang = useCallback(() => {

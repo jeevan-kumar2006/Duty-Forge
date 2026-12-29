@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { lazy, Suspense, useEffect, useState, useCallback } from 'react';
 import {
   AuthProvider,
   useAuth,
@@ -12,11 +12,30 @@ import { useSSE } from './hooks/useSSE';
 import type { Station, StationBoard, NotificationItem } from './types/api';
 import { LoginPage } from './pages/LoginPage';
 import { AppShell } from './components/AppShell';
-import { StationWorkspace } from './workspaces/station/StationWorkspace';
-import { CommandWorkspace } from './workspaces/command/CommandWorkspace';
-import { DistrictWorkspace } from './workspaces/district/DistrictWorkspace';
-import { MyDutyWorkspace } from './workspaces/me/MyDutyWorkspace';
-import { BalabalaBoard } from './board/BalabalaBoard';
+import { EntityInspectorProvider } from './context/EntityInspectorContext';
+import { EntityDetailDrawer } from './components/EntityDetailDrawer';
+
+const StationWorkspace = lazy(() =>
+  import('./workspaces/station/StationWorkspace').then((m) => ({ default: m.StationWorkspace })),
+);
+const CommandWorkspace = lazy(() =>
+  import('./workspaces/command/CommandWorkspace').then((m) => ({ default: m.CommandWorkspace })),
+);
+const DistrictWorkspace = lazy(() =>
+  import('./workspaces/district/DistrictWorkspace').then((m) => ({ default: m.DistrictWorkspace })),
+);
+const MyDutyWorkspace = lazy(() =>
+  import('./workspaces/me/MyDutyWorkspace').then((m) => ({ default: m.MyDutyWorkspace })),
+);
+const BalabalaBoard = lazy(() =>
+  import('./board/BalabalaBoard').then((m) => ({ default: m.BalabalaBoard })),
+);
+
+const WorkspaceFallback: React.FC = () => (
+  <div role="status" className="p-6 text-sm text-slate-600">
+    Loading workspace…
+  </div>
+);
 
 const AuthenticatedApp: React.FC = () => {
   const { user } = useAuth();
@@ -46,13 +65,13 @@ const AuthenticatedApp: React.FC = () => {
     ]);
     setStations(st);
     setNotifications(nt);
-    if (st.length > 0 && !st.some((s) => s.id === stationId)) {
-      setStationId(st[0].id);
+    if (st.length > 0) {
+      setStationId((prev) => (st.some((s) => s.id === prev) ? prev : st[0].id));
     }
-  }, [stationId]);
+  }, []);
 
   useEffect(() => {
-    if (user) loadMeta();
+    if (user) void loadMeta();
   }, [user, loadMeta]);
 
   useEffect(() => {
@@ -61,21 +80,21 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [user, workspace, stationId, boardDate]);
 
-  useEffect(() => {
-    if (!user) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) api.getNotifications().then(setNotifications);
-    }, 30000);
-    return () => clearInterval(timer);
-  }, [user]);
-
-  useSSE(Boolean(user), () => {
+  const sseStatus = useSSE(Boolean(user), () => {
     window.dispatchEvent(new Event('df:refresh'));
     api.getNotifications().then(setNotifications);
     if (workspace === 'board') {
       api.getStationBoard(stationId, boardDate).then(setSharedBoard);
     }
   });
+
+  useEffect(() => {
+    if (!user || sseStatus === 'connected') return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) api.getNotifications().then(setNotifications);
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [user, sseStatus]);
 
   const handleMarkRead = async (id: string) => {
     await api.markNotificationRead(id);
@@ -87,32 +106,47 @@ const AuthenticatedApp: React.FC = () => {
   const allowed = allowedWorkspacesForRole(user.role, user);
   const activeWorkspace = allowed.includes(workspace) ? workspace : defaultWorkspaceForRole(user.role, user);
 
+  const handleOpenStationBoard = useCallback(
+    (targetStationId: number) => {
+      setStationId(targetStationId);
+      if (allowed.includes('board')) {
+        setWorkspace('board');
+      }
+    },
+    [allowed],
+  );
+
   return (
-    <AppShell
-      activeWorkspace={activeWorkspace}
-      onSelectWorkspace={(w) => {
-        if (allowed.includes(w)) setWorkspace(w);
-      }}
-      stations={stations}
-      stationId={stationId}
-      onStationChange={setStationId}
-      notifications={notifications}
-      onMarkRead={handleMarkRead}
-    >
-      {activeWorkspace === 'station' && <StationWorkspace stationId={stationId} />}
-      {activeWorkspace === 'command' && (
-        <CommandWorkspace
-          stationId={stationId}
-          stations={stations}
-          onOpenBoard={() => setWorkspace('board')}
-        />
-      )}
-      {activeWorkspace === 'district' && <DistrictWorkspace />}
-      {activeWorkspace === 'me' && <MyDutyWorkspace />}
-      {activeWorkspace === 'board' && sharedBoard && (
-        <BalabalaBoard board={sharedBoard} onDateChange={setBoardDate} />
-      )}
-    </AppShell>
+    <EntityInspectorProvider stations={stations} onOpenStationBoard={handleOpenStationBoard}>
+      <AppShell
+        activeWorkspace={activeWorkspace}
+        onSelectWorkspace={(w) => {
+          if (allowed.includes(w)) setWorkspace(w);
+        }}
+        stations={stations}
+        stationId={stationId}
+        onStationChange={setStationId}
+        notifications={notifications}
+        onMarkRead={handleMarkRead}
+      >
+        <Suspense fallback={<WorkspaceFallback />}>
+          {activeWorkspace === 'station' && <StationWorkspace stationId={stationId} />}
+          {activeWorkspace === 'command' && (
+            <CommandWorkspace
+              stationId={stationId}
+              stations={stations}
+              onOpenBoard={() => setWorkspace('board')}
+            />
+          )}
+          {activeWorkspace === 'district' && <DistrictWorkspace />}
+          {activeWorkspace === 'me' && <MyDutyWorkspace />}
+          {activeWorkspace === 'board' && sharedBoard && (
+            <BalabalaBoard board={sharedBoard} onDateChange={setBoardDate} />
+          )}
+        </Suspense>
+      </AppShell>
+      <EntityDetailDrawer />
+    </EntityInspectorProvider>
   );
 };
 

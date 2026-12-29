@@ -2,10 +2,55 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-inset: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --border-default: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --accent-primary: #102a43;
+  --accent-brass: #c78a1e;
+  --status-success: #047857;
+  --status-warning: #b45309;
+  --status-danger: #be123c;
+  --status-info: #0369a1;
+  --chart-track: #f1f5f9;
+  --chart-grid: #94a3b8;
+  --chart-axis: #475569;
+  --chart-label: #334155;
+  --chart-neutral: #1e3a5f;
+  --chart-station: #102a43;
+  --chart-patrol: #c78a1e;
+  --chart-emergency: #be123c;
+  --chart-court: #0369a1;
+  --chart-investigation: #6d28d9;
+  --chart-training: #047857;
+  --chart-traffic: #b45309;
+  --chart-fallback: #475569;
+  --scrollbar-thumb: #cbd5e1;
+  --scrollbar-thumb-hover: #64748b;
+}
+
 @layer base {
   html {
     font-family: 'Noto Sans Kannada', 'Nirmala UI', 'Tunga', Inter, system-ui,
       -apple-system, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  ::selection {
+    background-color: #d9e2ec;
+    color: #0a1929;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
   }
 
   .tabular-nums {
@@ -22,11 +67,22 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: var(--scrollbar-thumb);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: var(--scrollbar-thumb-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .transition-transform {
+    transition-property: opacity;
+    transition-duration: 120ms;
+  }
 }
 
 /* Single-Page A4 Print Styles for Page 6 ಬಲಾಬಲ Station Board */

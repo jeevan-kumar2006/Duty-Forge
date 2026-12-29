@@ -81,6 +81,34 @@ export interface Station {
   rule_config_version: number;
 }
 
+export interface StationOverview {
+  station_id: number;
+  name_en: string;
+  name_kn: string;
+  actual_regular: number;
+  auxiliary_hg: number;
+  open_drifts: number;
+  gini: number;
+  latest_roster: {
+    id: string;
+    state: RosterState;
+    version: number;
+    metrics?: Record<string, unknown>;
+  } | null;
+}
+
+export interface StationStrengthDetail {
+  station_id: number;
+  station_code: string;
+  name_en: string;
+  name_kn: string;
+  rows: Pick<RankStrength, 'rank' | 'sanctioned' | 'actual' | 'vacant'>[];
+  sanctioned_total: number;
+  actual_total: number;
+  vacant_total: number;
+  auxiliary_hg_count: number;
+}
+
 export interface RankStrength {
   rank: Exclude<Rank, 'HG'>;
   sanctioned: number;

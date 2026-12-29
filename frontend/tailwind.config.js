@@ -26,6 +26,17 @@ export default {
         ],
       },
       colors: {
+        surface: {
+          canvas: 'var(--bg-canvas)',
+          DEFAULT: 'var(--bg-surface)',
+          subtle: 'var(--bg-subtle)',
+          inset: 'var(--bg-inset)',
+        },
+        ink: {
+          primary: 'var(--text-primary)',
+          secondary: 'var(--text-secondary)',
+          muted: 'var(--text-muted)',
+        },
         navy: {
           50: '#f0f4f8',
           100: '#d9e2ec',

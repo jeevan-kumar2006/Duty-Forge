@@ -2,8 +2,11 @@ import type {
   TokenResponse,
   Station,
   StationBoard,
+  StationOverview,
+  StationStrengthDetail,
   Personnel,
   PersonnelLedger,
+  ServiceEvent,
   RuleConfig,
   DutyTemplate,
   ContinuityPin,
@@ -934,12 +937,85 @@ export const api = {
     );
   },
 
+  async getStationOverview(stationId: number): Promise<StationOverview> {
+    return withFallback(
+      () => rawRequest<StationOverview>(`/dashboard/station/${stationId}`),
+      () => {
+        const st = demoStations.find((s) => s.id === stationId) || demoStations[0];
+        const summary = DEMO_DISTRICT_SUMMARY.find((d) => d.station_id === stationId);
+        return {
+          station_id: st.id,
+          name_en: st.name_en,
+          name_kn: st.name_kn,
+          actual_regular: summary?.actual ?? 47,
+          auxiliary_hg: 5,
+          open_drifts: summary?.open_drifts ?? 0,
+          gini: summary?.gini ?? 0.11,
+          latest_roster: {
+            id: DEMO_ROSTER.id,
+            state: DEMO_ROSTER.state,
+            version: DEMO_ROSTER.version,
+            metrics: DEMO_ROSTER.metrics as unknown as Record<string, unknown>,
+          },
+        };
+      },
+    );
+  },
+
+  async getStationStrength(stationId: number): Promise<StationStrengthDetail> {
+    return withFallback(
+      () => rawRequest<StationStrengthDetail>(`/stations/${stationId}/strength`),
+      () => {
+        const st = demoStations.find((s) => s.id === stationId) || demoStations[0];
+        const summary = DEMO_DISTRICT_SUMMARY.find((d) => d.station_id === stationId);
+        const rows = (summary?.by_rank ?? demoBoard.strength).map((r) => ({
+          rank: r.rank,
+          sanctioned: r.sanctioned,
+          actual: r.actual,
+          vacant: r.vacant,
+        }));
+        return {
+          station_id: st.id,
+          station_code: st.code,
+          name_en: st.name_en,
+          name_kn: st.name_kn,
+          rows,
+          sanctioned_total: rows.reduce((s, r) => s + r.sanctioned, 0),
+          actual_total: rows.reduce((s, r) => s + r.actual, 0),
+          vacant_total: rows.reduce((s, r) => s + r.vacant, 0),
+          auxiliary_hg_count: 5,
+        };
+      },
+    );
+  },
+
   // Personnel
   async getPersonnel(stationId?: number): Promise<Personnel[]> {
     const q = stationId ? `?station_id=${stationId}` : '';
     return withFallback(
       () => rawRequest<Personnel[]>(`/personnel${q}`),
       () => (stationId ? demoPersonnel.filter((p) => p.station_id === stationId || stationId === 1) : demoPersonnel),
+    );
+  },
+
+  async getPersonnelById(personnelId: string): Promise<Personnel> {
+    return withFallback(
+      () => rawRequest<Personnel>(`/personnel/${encodeURIComponent(personnelId)}`),
+      () => {
+        const found = demoPersonnel.find((p) => p.id === personnelId);
+        if (found) return found;
+        return {
+          ...demoPersonnel[0],
+          id: personnelId,
+        };
+      },
+    );
+  },
+
+  async getPersonnelEvents(personnelId: string): Promise<ServiceEvent[]> {
+    return withFallback(
+      () => rawRequest<ServiceEvent[]>(`/personnel/${encodeURIComponent(personnelId)}/events`),
+      () => [],
     );
   },
 

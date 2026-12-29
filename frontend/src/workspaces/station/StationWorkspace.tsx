@@ -1,5 +1,5 @@
 import { ResponseDesk } from '../../features/incidents/ResponseDesk';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Users,
   Upload,
@@ -23,7 +23,9 @@ import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useAuth } from '../../context/AuthContext';
 import { BalabalaBoard } from '../../board/BalabalaBoard';
-import { Badge, Button, Card, Modal } from '../../components/ui';
+import { Badge, Button, Card, Modal, Tabs } from '../../components/ui';
+import { PersonnelLink } from '../../components/EntityPreview';
+import { todayIst } from '../../utils/date';
 
 type Tab = 'board' | 'personnel' | 'rollcall' | 'broadcasts';
 
@@ -55,9 +57,7 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
   const { lang, t } = useI18n();
   const { user } = useAuth();
   const [tab, setTab] = useState<Tab>(initialTab);
-  const [date, setDate] = useState(() =>
-    new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
-  );
+  const [date, setDate] = useState(() => todayIst());
   const [board, setBoard] = useState<StationBoard | null>(null);
   const [personnel, setPersonnel] = useState<Personnel[]>([]);
   const [broadcasts, setBroadcasts] = useState<BroadcastItem[]>([]);
@@ -79,7 +79,7 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
     rank: 'PC' as Rank,
     gender: 'M' as Gender,
     cadre: 'CIVIL' as Cadre,
-    doj: '2024-06-01',
+    doj: todayIst(),
     skills: [] as string[],
   });
 
@@ -90,10 +90,18 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
   // Broadcast form
   const [bcEn, setBcEn] = useState('');
   const [bcKn, setBcKn] = useState('');
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   };
 
   const loadAll = useCallback(async () => {
@@ -111,17 +119,21 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
     loadAll();
   }, [loadAll]);
 
-  const filteredPersonnel = personnel.filter((p) => {
-    const matchRank = rankFilter === 'ALL' || p.rank === rankFilter;
-    const q = search.toLowerCase();
-    const matchQ =
-      !q ||
-      p.name_en.toLowerCase().includes(q) ||
-      (p.label ?? '').toLowerCase().includes(q) ||
-      p.belt_no.toLowerCase().includes(q) ||
-      p.official_id.toLowerCase().includes(q);
-    return matchRank && matchQ;
-  });
+  const filteredPersonnel = useMemo(
+    () =>
+      personnel.filter((p) => {
+        const matchRank = rankFilter === 'ALL' || p.rank === rankFilter;
+        const q = search.toLowerCase();
+        const matchQ =
+          !q ||
+          p.name_en.toLowerCase().includes(q) ||
+          (p.label ?? '').toLowerCase().includes(q) ||
+          p.belt_no.toLowerCase().includes(q) ||
+          p.official_id.toLowerCase().includes(q);
+        return matchRank && matchQ;
+      }),
+    [personnel, rankFilter, search],
+  );
 
   const handleAddOfficer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -200,21 +212,8 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
       )}
 
       {/* Sub-tabs */}
-      <div className="no-print flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
-        {tabs.map((item) => (
-          <button
-            key={item.key}
-            onClick={() => setTab(item.key)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-              tab === item.key
-                ? 'bg-navy-900 text-white'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {item.icon}
-            {item.label}
-          </button>
-        ))}
+      <div className="no-print border-b border-slate-200 pb-2">
+        <Tabs items={tabs} activeKey={tab} onChange={setTab} ariaLabel={t('nav.station')} />
       </div>
 
       {/* Board */}
@@ -241,15 +240,17 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
         >
           <div className="p-3 border-b border-slate-100 flex flex-wrap items-center gap-2">
             <input
+              aria-label={t('app.search')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t('app.search')}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-xs w-64"
+              className="rounded-md border border-slate-300 px-3 min-h-[36px] text-xs w-full sm:w-64"
             />
             <select
+              aria-label={t('app.rank')}
               value={rankFilter}
               onChange={(e) => setRankFilter(e.target.value)}
-              className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+              className="rounded-md border border-slate-300 px-2.5 min-h-[36px] text-xs bg-white"
             >
               <option value="ALL">{t('app.all')} Ranks</option>
               {['PI', 'PSI', 'ASI', 'HC', 'PC', 'HG'].map((r) => (
@@ -258,13 +259,13 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
                 </option>
               ))}
             </select>
-            <span className="text-xs text-slate-500 ml-auto tabular-nums">
+            <span className="text-xs text-slate-600 ml-auto tabular-nums">
               {filteredPersonnel.length} officers shown
             </span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] tracking-wider border-b border-slate-200">
+              <thead className="bg-slate-50 text-slate-700 uppercase text-xs tracking-wider border-b border-slate-200">
                 <tr>
                   <th className="py-2.5 px-3">{t('app.beltNo')}</th>
                   <th className="py-2.5 px-3">Name</th>
@@ -283,32 +284,36 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
                         {p.label ?? `${p.rank}-${p.belt_no}`}
                       </span>
                       {p.is_auxiliary && (
-                        <Badge tone="neutral" className="ml-1.5 text-[9px]">
+                        <Badge tone="neutral" className="ml-1.5">
                           AUX
                         </Badge>
                       )}
                     </td>
                     <td className="py-2 px-3">
                       <div className="font-medium text-slate-900">
-                        {lang === 'kn' && p.name_kn ? p.name_kn : p.name_en}
+                        <PersonnelLink
+                          personnelId={p.id}
+                          seed={p}
+                          label={lang === 'kn' && p.name_kn ? p.name_kn : p.name_en}
+                        />
                       </div>
-                      <div className="text-[10px] text-slate-400 font-mono">{p.official_id}</div>
+                      <div className="text-xs text-slate-600 font-mono">{p.official_id}</div>
                     </td>
                     <td className="py-2 px-3">
                       <Badge tone={p.rank === 'HG' ? 'neutral' : 'info'}>{p.rank}</Badge>{' '}
-                      <span className="text-[10px] text-slate-500">
+                      <span className="text-xs text-slate-600">
                         {p.gender} • {p.cadre}
                       </span>
                     </td>
                     <td className="py-2 px-3">
                       <div className="flex flex-wrap gap-1">
                         {p.skills.length === 0 ? (
-                          <span className="text-slate-400">—</span>
+                          <span className="text-slate-600">—</span>
                         ) : (
                           p.skills.map((s) => (
                             <span
                               key={s}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-medium"
+                              className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-medium"
                             >
                               {s}
                             </span>
@@ -347,14 +352,15 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
           title={`Daily Roll Call — ${date}`}
           subtitle="Mark morning attendance and record officers returning from leave."
           actions={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
+                aria-label="Search roll call"
                 value={rollcallSearch}
                 onChange={(e) => setRollcallSearch(e.target.value)}
                 placeholder="Search belt no. or name..."
-                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs w-48"
+                className="rounded-md border border-slate-300 px-2.5 min-h-[36px] text-xs w-48"
               />
-              <Button variant="primary" onClick={handleSubmitRollCall}>
+              <Button type="button" variant="primary" onClick={handleSubmitRollCall}>
                 <ClipboardCheck className="w-3.5 h-3.5" />
                 Save Roll Call
               </Button>
@@ -389,7 +395,11 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
                     return (
                       <tr key={p.id} className="hover:bg-slate-50">
                         <td className="py-2 px-3 font-medium text-navy-900">
-                          {p.label ?? `${p.rank}-${p.belt_no}`} — {p.name_en}
+                          <PersonnelLink
+                            personnelId={p.id}
+                            seed={p}
+                            label={`${p.label ?? `${p.rank}-${p.belt_no}`} — ${p.name_en}`}
+                          />
                         </td>
                         <td className="py-2 px-3">
                           <Badge tone={stKey === 'DUE_FROM_LEAVE' ? 'warning' : stKey === 'ABSENT' ? 'danger' : 'neutral'}>
@@ -439,8 +449,9 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
             <Card title={t('station.postBroadcast')}>
               <form onSubmit={handlePostBroadcast} className="space-y-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">English Message</label>
+                  <label htmlFor="bc-en" className="block text-xs font-semibold text-slate-700 mb-1">English Message</label>
                   <textarea
+                    id="bc-en"
                     rows={3}
                     value={bcEn}
                     onChange={(e) => setBcEn(e.target.value)}
@@ -449,8 +460,9 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">ಕನ್ನಡ ಸಂದೇಶ (Optional)</label>
+                  <label htmlFor="bc-kn" className="block text-xs font-semibold text-slate-700 mb-1">ಕನ್ನಡ ಸಂದೇಶ (Optional)</label>
                   <textarea
+                    id="bc-kn"
                     rows={3}
                     value={bcKn}
                     onChange={(e) => setBcKn(e.target.value)}
@@ -493,48 +505,53 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
         title={t('station.addPersonnel')}
         subtitle="Creates profile, recomputes actual strength & vacant counts, and appends audit log."
       >
-        <form id="add-officer-form" onSubmit={handleAddOfficer} className="grid grid-cols-2 gap-3 text-xs">
+        <form id="add-officer-form" onSubmit={handleAddOfficer} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
-            <label className="font-semibold text-slate-700 block mb-1">Belt No.</label>
+            <label htmlFor="officer-belt" className="font-semibold text-slate-700 block mb-1">Belt No.</label>
             <input
+              id="officer-belt"
               required
               value={newOfficer.belt_no}
               onChange={(e) => setNewOfficer((o) => ({ ...o, belt_no: e.target.value }))}
-              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+              className="w-full rounded border border-slate-300 px-2.5 py-2"
             />
           </div>
           <div>
-            <label className="font-semibold text-slate-700 block mb-1">Official ID</label>
+            <label htmlFor="officer-id" className="font-semibold text-slate-700 block mb-1">Official ID</label>
             <input
+              id="officer-id"
               required
               value={newOfficer.official_id}
               onChange={(e) => setNewOfficer((o) => ({ ...o, official_id: e.target.value }))}
-              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+              className="w-full rounded border border-slate-300 px-2.5 py-2"
             />
           </div>
           <div>
-            <label className="font-semibold text-slate-700 block mb-1">Name (English)</label>
+            <label htmlFor="officer-name-en" className="font-semibold text-slate-700 block mb-1">Name (English)</label>
             <input
+              id="officer-name-en"
               required
               value={newOfficer.name_en}
               onChange={(e) => setNewOfficer((o) => ({ ...o, name_en: e.target.value }))}
-              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+              className="w-full rounded border border-slate-300 px-2.5 py-2"
             />
           </div>
           <div>
-            <label className="font-semibold text-slate-700 block mb-1">ಹೆಸರು (Kannada)</label>
+            <label htmlFor="officer-name-kn" className="font-semibold text-slate-700 block mb-1">ಹೆಸರು (Kannada)</label>
             <input
+              id="officer-name-kn"
               value={newOfficer.name_kn}
               onChange={(e) => setNewOfficer((o) => ({ ...o, name_kn: e.target.value }))}
-              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+              className="w-full rounded border border-slate-300 px-2.5 py-2"
             />
           </div>
           <div>
-            <label className="font-semibold text-slate-700 block mb-1">Rank</label>
+            <label htmlFor="officer-rank" className="font-semibold text-slate-700 block mb-1">Rank</label>
             <select
+              id="officer-rank"
               value={newOfficer.rank}
               onChange={(e) => setNewOfficer((o) => ({ ...o, rank: e.target.value as Rank }))}
-              className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+              className="w-full rounded border border-slate-300 px-2.5 py-2 bg-white"
             >
               {['PI', 'PSI', 'ASI', 'HC', 'PC', 'HG'].map((r) => (
                 <option key={r} value={r}>
@@ -544,20 +561,23 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
             </select>
           </div>
           <div>
-            <label className="font-semibold text-slate-700 block mb-1">Gender / Cadre</label>
+            <label htmlFor="officer-gender" className="font-semibold text-slate-700 block mb-1">Gender / Cadre</label>
             <div className="flex gap-2">
               <select
+                id="officer-gender"
+                aria-label="Gender"
                 value={newOfficer.gender}
                 onChange={(e) => setNewOfficer((o) => ({ ...o, gender: e.target.value as Gender }))}
-                className="flex-1 rounded border border-slate-300 px-2 py-1.5 bg-white"
+                className="flex-1 rounded border border-slate-300 px-2 py-2 bg-white"
               >
                 <option value="M">M</option>
                 <option value="F">F</option>
               </select>
               <select
+                aria-label="Cadre"
                 value={newOfficer.cadre}
                 onChange={(e) => setNewOfficer((o) => ({ ...o, cadre: e.target.value as Cadre }))}
-                className="flex-1 rounded border border-slate-300 px-2 py-1.5 bg-white"
+                className="flex-1 rounded border border-slate-300 px-2 py-2 bg-white"
               >
                 <option value="CIVIL">CIVIL</option>
                 <option value="ARMED">ARMED</option>
@@ -565,7 +585,7 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
               </select>
             </div>
           </div>
-          <div className="col-span-2 flex justify-end gap-2 pt-2">
+          <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
             <Button type="button" onClick={() => setAddOpen(false)}>
               {t('app.cancel')}
             </Button>

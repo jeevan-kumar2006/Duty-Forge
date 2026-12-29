@@ -24,8 +24,11 @@ import type {
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useI18n } from '../../i18n';
-import { Badge, Button, Card, StatTile } from '../../components/ui';
+import { Badge, Button, Card, StatTile, Tabs } from '../../components/ui';
+import { PersonnelLink, StationLink } from '../../components/EntityPreview';
+import { summaryToPreviewSeed } from '../../context/EntityInspectorContext';
 import { BurdenScatterChart, GiniIndicator } from '../../components/Charts';
+import { todayIst } from '../../utils/date';
 
 type Tab = 'map' | 'grid' | 'shortages' | 'equity' | 'harvest' | 'radar' | 'reports';
 
@@ -55,13 +58,13 @@ export const DistrictWorkspace: React.FC = () => {
   const [reportStation, setReportStation] = useState('ALL');
 
   // Bandobast planner state
-  const [harvestForm, setHarvestForm] = useState({
+  const [harvestForm, setHarvestForm] = useState(() => ({
     event_name: 'Town Hall VIP Bandobast',
-    window: '2026-08-02 10:00–16:00 (6h)',
+    window: `${todayIst()} 10:00–16:00 (6h)`,
     transit_h: 2,
     pc: 10,
     hc: 2,
-  });
+  }));
   const [harvestPlan, setHarvestPlan] = useState<HarvestPlan | null>(null);
 
   const [error, setError] = useState('');
@@ -163,21 +166,8 @@ export const DistrictWorkspace: React.FC = () => {
       </div>
 
       {/* Sub-tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
-        {tabs.map((item) => (
-          <button
-            key={item.key}
-            onClick={() => setTab(item.key)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold ${
-              tab === item.key
-                ? 'bg-navy-900 text-white'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {item.icon}
-            {item.label}
-          </button>
-        ))}
+      <div className="border-b border-slate-200 pb-2">
+        <Tabs items={tabs} activeKey={tab} onChange={setTab} ariaLabel={t('nav.district')} />
       </div>
 
       {tab === 'map' ? (
@@ -204,7 +194,7 @@ export const DistrictWorkspace: React.FC = () => {
           <Card title={t('district.strengthGridTitle')} bodyClassName="p-0">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200">
+                <thead className="bg-slate-50 text-slate-700 uppercase text-xs border-b border-slate-200">
                   <tr>
                     <th className="py-2.5 px-3">Station</th>
                     <th className="py-2.5 px-3">Sub-Division</th>
@@ -221,8 +211,13 @@ export const DistrictWorkspace: React.FC = () => {
                   {stations.map((s) => (
                     <tr key={s.station_id} className={highlight === s.station_id ? "bg-sky-100" : "hover:bg-slate-50"}>
                       <td className="py-2.5 px-3 font-bold text-navy-900">
-                        {lang === 'kn' ? s.name_kn : s.name_en}
-                        <span className="ml-1.5 text-[10px] font-mono font-normal text-slate-400">
+                        <StationLink
+                          stationId={s.station_id}
+                          seed={summaryToPreviewSeed(s)}
+                          label={lang === 'kn' ? s.name_kn : s.name_en}
+                          className="font-bold text-navy-900"
+                        />
+                        <span className="ml-1.5 text-xs font-mono font-normal text-slate-600">
                           {s.code}
                         </span>
                       </td>
@@ -256,34 +251,45 @@ export const DistrictWorkspace: React.FC = () => {
       {/* Shortage Heat Map */}
       {tab === 'shortages' && (
         <Card title={t('district.shortageMapTitle')} bodyClassName="p-0">
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200">
-              <tr>
-                <th className="py-2.5 px-3">Station</th>
-                <th className="py-2.5 px-3">Duty / Rank</th>
-                <th className="py-2.5 px-3">Block</th>
-                <th className="py-2.5 px-3 text-right">Required</th>
-                <th className="py-2.5 px-3 text-right">Eligible</th>
-                <th className="py-2.5 px-3 text-right">Deficit</th>
-                <th className="py-2.5 px-3">Dominant Cause</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 tabular-nums">
-              {shortages.map((sh, i) => (
-                <tr key={i} className={sh.deficit >= 3 ? 'bg-rose-50/60' : 'bg-amber-50/30'}>
-                  <td className="py-2.5 px-3 font-bold text-navy-900">{sh.station_name}</td>
-                  <td className="py-2.5 px-3">
-                    <Badge tone="navy">{sh.rank}</Badge>
-                  </td>
-                  <td className="py-2.5 px-3 font-mono text-[11px]">{sh.block}</td>
-                  <td className="py-2.5 px-3 text-right">{sh.required}</td>
-                  <td className="py-2.5 px-3 text-right">{sh.eligible ?? 'N/A'}</td>
-                  <td className="py-2.5 px-3 text-right font-bold text-rose-700">−{sh.deficit}</td>
-                  <td className="py-2.5 px-3 text-slate-700">{sh.dominant_cause}</td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-700 uppercase text-xs border-b border-slate-200">
+                <tr>
+                  <th className="py-2.5 px-3">Station</th>
+                  <th className="py-2.5 px-3">Duty / Rank</th>
+                  <th className="py-2.5 px-3">Block</th>
+                  <th className="py-2.5 px-3 text-right">Required</th>
+                  <th className="py-2.5 px-3 text-right">Eligible</th>
+                  <th className="py-2.5 px-3 text-right">Deficit</th>
+                  <th className="py-2.5 px-3">Dominant Cause</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {shortages.map((sh, i) => (
+                  <tr key={i} className={sh.deficit >= 3 ? 'bg-rose-50/60' : 'bg-amber-50/30'}>
+                    <td className="py-2.5 px-3 font-bold text-navy-900">
+                      <StationLink
+                        stationId={sh.station_id}
+                        seed={stations.find((st) => st.station_id === sh.station_id)
+                          ? summaryToPreviewSeed(stations.find((st) => st.station_id === sh.station_id)!)
+                          : { station_id: sh.station_id, name_en: sh.station_name }}
+                        label={sh.station_name}
+                        className="font-bold text-navy-900"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <Badge tone="navy">{sh.rank}</Badge>
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-xs">{sh.block}</td>
+                    <td className="py-2.5 px-3 text-right">{sh.required}</td>
+                    <td className="py-2.5 px-3 text-right">{sh.eligible ?? 'N/A'}</td>
+                    <td className="py-2.5 px-3 text-right font-bold text-rose-700">−{sh.deficit}</td>
+                    <td className="py-2.5 px-3 text-slate-700">{sh.dominant_cause}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
       )}
 
@@ -294,7 +300,14 @@ export const DistrictWorkspace: React.FC = () => {
             {stations.map((s) => (
               <div key={s.station_id} className="border border-slate-200 rounded-lg p-3.5 flex items-center justify-between">
                 <div>
-                  <div className="font-bold text-navy-900 text-sm">{s.name_en}</div>
+                  <div className="font-bold text-navy-900 text-sm">
+                    <StationLink
+                      stationId={s.station_id}
+                      seed={summaryToPreviewSeed(s)}
+                      label={lang === 'kn' ? s.name_kn : s.name_en}
+                      className="font-bold text-navy-900"
+                    />
+                  </div>
                   <div className="text-xs text-slate-500 mt-0.5">{s.subdivision_name} • {s.actual} non-aux staff</div>
                 </div>
                 <div className="text-right">
@@ -319,32 +332,35 @@ export const DistrictWorkspace: React.FC = () => {
           <Card title={t('district.harvestTitle')} subtitle={t('district.harvestSub')}>
             <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs items-end">
               <div className="md:col-span-2">
-                <label className="font-semibold text-slate-700 block mb-1">Bandobast Event</label>
+                <label htmlFor="harvest-event" className="font-semibold text-slate-700 block mb-1">Bandobast Event</label>
                 <input
+                  id="harvest-event"
                   value={harvestForm.event_name}
                   onChange={(e) => setHarvestForm({ ...harvestForm, event_name: e.target.value })}
-                  className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2"
                 />
               </div>
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">PC Quota</label>
+                <label htmlFor="harvest-pc" className="font-semibold text-slate-700 block mb-1">PC Quota</label>
                 <input
+                  id="harvest-pc"
                   type="number"
                   value={harvestForm.pc}
                   onChange={(e) => setHarvestForm({ ...harvestForm, pc: Number(e.target.value) })}
-                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 tabular-nums"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 tabular-nums"
                 />
               </div>
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">HC Quota</label>
+                <label htmlFor="harvest-hc" className="font-semibold text-slate-700 block mb-1">HC Quota</label>
                 <input
+                  id="harvest-hc"
                   type="number"
                   value={harvestForm.hc}
                   onChange={(e) => setHarvestForm({ ...harvestForm, hc: Number(e.target.value) })}
-                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 tabular-nums"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 tabular-nums"
                 />
               </div>
-              <Button variant="primary" onClick={handleRunHarvest}>
+              <Button type="button" variant="primary" onClick={handleRunHarvest}>
                 {t('district.runHarvest')}
               </Button>
             </div>
@@ -377,7 +393,16 @@ export const DistrictWorkspace: React.FC = () => {
                 {harvestPlan.stations.map((st) => (
                   <Card
                     key={st.station_id}
-                    title={st.station_name}
+                    title={
+                      <StationLink
+                        stationId={st.station_id}
+                        seed={stations.find((s) => s.station_id === st.station_id)
+                          ? summaryToPreviewSeed(stations.find((s) => s.station_id === st.station_id)!)
+                          : { station_id: st.station_id, name_en: st.station_name }}
+                        label={st.station_name}
+                        className="font-semibold text-navy-900"
+                      />
+                    }
                     actions={
                       <Badge tone="success">
                         <Lock className="w-2.5 h-2.5" />
@@ -408,7 +433,19 @@ export const DistrictWorkspace: React.FC = () => {
                             key={o.personnel_id}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-navy-50 border border-navy-200 text-[11px] font-mono text-navy-900"
                           >
-                            {o.label} <span className="text-slate-500">({o.su_28d} SU)</span>
+                            <PersonnelLink
+                              personnelId={o.personnel_id}
+                              seed={{
+                                id: o.personnel_id,
+                                label: o.label,
+                                rank: o.rank,
+                                su_28d: o.su_28d,
+                                station_id: st.station_id,
+                              }}
+                              label={o.label}
+                              className="font-mono font-semibold text-navy-900"
+                            />{' '}
+                            <span className="text-slate-500">({o.su_28d} SU)</span>
                           </span>
                         ))}
                       </div>
@@ -500,9 +537,10 @@ export const DistrictWorkspace: React.FC = () => {
             subtitle="Export operational reports in PDF or CSV format."
             actions={
               <select
+                aria-label="Filter reports by station"
                 value={reportStation}
                 onChange={(e) => setReportStation(e.target.value)}
-                className="rounded border border-slate-300 px-2.5 py-1 text-xs bg-white"
+                className="rounded border border-slate-300 px-2.5 min-h-[36px] text-xs bg-white"
               >
                 <option value="ALL">All Authorized Stations</option>
                 {stations.map((s) => (
@@ -548,13 +586,13 @@ export const DistrictWorkspace: React.FC = () => {
                         <span className="text-[11px] text-amber-800">{j.fallback_notice}</span>
                       )}
                       {j.sha256 && (
-                        <code className="text-[10px] text-slate-400 font-mono">
+                        <code className="text-xs text-slate-600 font-mono">
                           SHA-256: {j.sha256.slice(0, 12)}…
                         </code>
                       )}
                     </div>
                     <div className="flex items-center gap-3">
-                      <span className="text-[11px] text-slate-400">{j.generated_at.slice(0, 19).replace('T', ' ')}</span>
+                      <span className="text-xs text-slate-600">{j.generated_at.slice(0, 19).replace('T', ' ')}</span>
                       {j.download_url && (
                         <Button size="sm" variant="primary" onClick={() => handleDownload(j)}>
                           <FileDown className="w-3.5 h-3.5" />

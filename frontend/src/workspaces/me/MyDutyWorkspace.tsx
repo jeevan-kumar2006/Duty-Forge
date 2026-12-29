@@ -1,5 +1,5 @@
 import { ResponseDesk } from '../../features/incidents/ResponseDesk';
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Calendar,
   Clock,
@@ -14,7 +14,8 @@ import type { MyDutyItem, LeaveBalance, PersonnelLedger, NotificationItem, Leave
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useI18n } from '../../i18n';
-import { Badge, Button, Card, StatTile } from '../../components/ui';
+import { Badge, Button, Card, StatTile, Tabs } from '../../components/ui';
+import { todayIst } from '../../utils/date';
 
 type Tab = 'duties' | 'leave' | 'ledger' | 'notifications';
 
@@ -52,18 +53,29 @@ export const MyDutyWorkspace: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const [leaveForm, setLeaveForm] = useState({
-    kind: 'CL' as LeaveRequest['kind'],
-    from_date: '2026-08-04',
-    to_date: '2026-08-04',
-    reason: '',
+  const [leaveForm, setLeaveForm] = useState(() => {
+    const today = todayIst();
+    return {
+      kind: 'CL' as LeaveRequest['kind'],
+      from_date: today,
+      to_date: today,
+      reason: '',
+    };
   });
 
   const pid = user?.personnel_id ?? null;
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
-    setTimeout(() => setToast(null), 4000);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
   };
 
   const loadAll = useCallback(async () => {
@@ -162,21 +174,8 @@ export const MyDutyWorkspace: React.FC = () => {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
-        {tabs.map((item) => (
-          <button
-            key={item.key}
-            onClick={() => setTab(item.key)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold ${
-              tab === item.key
-                ? 'bg-navy-900 text-white'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {item.icon}
-            {item.label}
-          </button>
-        ))}
+      <div className="border-b border-slate-200 pb-2">
+        <Tabs items={tabs} activeKey={tab} onChange={setTab} ariaLabel={t('nav.me')} />
       </div>
 
       {tab === 'duties' && (
@@ -269,11 +268,12 @@ export const MyDutyWorkspace: React.FC = () => {
             <Card title={t('me.applyLeave')}>
               <form onSubmit={handleApplyLeave} className="space-y-3 text-xs">
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Leave Type</label>
+                  <label htmlFor="leave-kind" className="font-semibold text-slate-700 block mb-1">Leave Type</label>
                   <select
+                    id="leave-kind"
                     value={leaveForm.kind}
                     onChange={(e) => setLeaveForm((f) => ({ ...f, kind: e.target.value as LeaveRequest['kind'] }))}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2 bg-white"
                   >
                     <option value="CL">Casual Leave (CL)</option>
                     <option value="EL">Earned Leave (EL)</option>
@@ -282,34 +282,37 @@ export const MyDutyWorkspace: React.FC = () => {
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">From</label>
+                    <label htmlFor="leave-from" className="font-semibold text-slate-700 block mb-1">From</label>
                     <input
+                      id="leave-from"
                       type="date"
                       value={leaveForm.from_date}
                       onChange={(e) => setLeaveForm((f) => ({ ...f, from_date: e.target.value }))}
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
                       required
                     />
                   </div>
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">To</label>
+                    <label htmlFor="leave-to" className="font-semibold text-slate-700 block mb-1">To</label>
                     <input
+                      id="leave-to"
                       type="date"
                       value={leaveForm.to_date}
                       onChange={(e) => setLeaveForm((f) => ({ ...f, to_date: e.target.value }))}
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      className="w-full rounded border border-slate-300 px-2.5 py-2"
                       required
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Reason</label>
+                  <label htmlFor="leave-reason" className="font-semibold text-slate-700 block mb-1">Reason</label>
                   <textarea
+                    id="leave-reason"
                     rows={2}
                     required
                     value={leaveForm.reason}
                     onChange={(e) => setLeaveForm((f) => ({ ...f, reason: e.target.value }))}
-                    className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                    className="w-full rounded border border-slate-300 px-2.5 py-2"
                     placeholder="Reason for leave request..."
                   />
                 </div>
@@ -402,8 +405,8 @@ export const MyDutyWorkspace: React.FC = () => {
                       <div key={c.id} className="border border-slate-200 rounded-md p-3 flex items-center justify-between gap-2 text-xs">
                         <div className="min-w-0">
                           <div className="font-semibold text-navy-900">Earned on {c.earned_on}</div>
-                          <div className="text-slate-500 text-[11px] truncate">{c.source_note}</div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
+                          <div className="text-slate-600 text-xs truncate">{c.source_note}</div>
+                          <div className="text-xs text-slate-600 mt-0.5">
                             Valid until: {c.expires_on}
                           </div>
                         </div>
@@ -437,7 +440,7 @@ export const MyDutyWorkspace: React.FC = () => {
                             <td className="py-2 px-3">
                               <span className="font-semibold text-navy-900">{h.duty}</span>
                               {h.is_night && (
-                                <Badge tone="navy" className="ml-1.5 text-[9px]">
+                                <Badge tone="navy" className="ml-1.5">
                                   Night
                                 </Badge>
                               )}
@@ -474,7 +477,7 @@ export const MyDutyWorkspace: React.FC = () => {
                     </div>
                     <p className="text-slate-600 mt-0.5">{n.body}</p>
                   </div>
-                  <span className="text-[11px] text-slate-400 whitespace-nowrap">{n.created_at}</span>
+                  <span className="text-xs text-slate-600 whitespace-nowrap">{n.created_at}</span>
                 </div>
               ))}
             </div>
