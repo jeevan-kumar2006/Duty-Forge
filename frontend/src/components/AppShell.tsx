@@ -9,15 +9,12 @@ import {
   Menu,
   Shield,
   UserCheck,
-  Wifi,
-  WifiOff,
   X,
   AlertCircle,
 } from 'lucide-react';
 import type { NotificationItem, Station } from '../types/api';
-import { useAuth, type WorkspaceKey } from '../context/AuthContext';
+import { useAuth, allowedWorkspacesForRole, type WorkspaceKey } from '../context/AuthContext';
 import { useI18n } from '../i18n';
-import type { SSEStatus } from '../hooks/useSSE';
 import { Badge } from './ui';
 
 interface AppShellProps {
@@ -26,7 +23,6 @@ interface AppShellProps {
   stations: Station[];
   stationId: number;
   onStationChange: (id: number) => void;
-  sseStatus: SSEStatus;
   notifications: NotificationItem[];
   onMarkRead: (id: string) => void;
   children: React.ReactNode;
@@ -46,7 +42,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   stations,
   stationId,
   onStationChange,
-  sseStatus,
   notifications,
   onMarkRead,
   children,
@@ -57,6 +52,11 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [notifOpen, setNotifOpen] = useState(false);
 
   const unread = notifications.filter((n) => !n.read).length;
+  const allowedWorkspaces = user ? allowedWorkspacesForRole(user.role) : [];
+  const visibleWorkspaceItems = WORKSPACE_ITEMS.filter((item) =>
+    allowedWorkspaces.includes(item.key),
+  );
+  const showStationSelector = user?.role !== 'PERSONNEL' && stations.length > 0;
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
@@ -88,7 +88,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           <div className="px-2.5 pb-1.5 text-[10px] uppercase tracking-wider text-navy-400 font-semibold">
             Workspaces
           </div>
-          {WORKSPACE_ITEMS.map((item) => {
+          {visibleWorkspaceItems.map((item) => {
             const active = activeWorkspace === item.key;
             return (
               <button
@@ -120,7 +120,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
             {user?.acting_for_name && (
               <div className="text-[10px] text-amber-300 mt-1">
-                acting_for: {user.acting_for_name}
+                Acting for: {user.acting_for_name}
               </div>
             )}
           </div>
@@ -153,41 +153,21 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Station Selector */}
-            <select
-              value={stationId}
-              onChange={(e) => onStationChange(Number(e.target.value))}
-              className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-navy-900 max-w-[190px]"
-              aria-label="Station"
-            >
-              {stations.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {lang === 'kn' ? s.name_kn : s.name_en}
-                </option>
-              ))}
-            </select>
-
-            {/* SSE Live Pill */}
-            <span
-              className={`hidden md:inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold border ${
-                sseStatus === 'connected'
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : sseStatus === 'reconnecting'
-                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                    : 'bg-slate-100 text-slate-600 border-slate-200'
-              }`}
-            >
-              {sseStatus === 'connected' ? (
-                <Wifi className="w-3 h-3" />
-              ) : (
-                <WifiOff className="w-3 h-3" />
-              )}
-              {sseStatus === 'connected'
-                ? t('app.liveConnected')
-                : sseStatus === 'reconnecting'
-                  ? t('app.reconnecting')
-                  : t('app.disconnected')}
-            </span>
+            {/* Station Selector (hidden for PERSONNEL) */}
+            {showStationSelector && (
+              <select
+                value={stationId}
+                onChange={(e) => onStationChange(Number(e.target.value))}
+                className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-navy-900 max-w-[190px]"
+                aria-label="Station"
+              >
+                {stations.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {lang === 'kn' ? s.name_kn : s.name_en}
+                  </option>
+                ))}
+              </select>
+            )}
 
             {/* Bilingual Toggle */}
             <button

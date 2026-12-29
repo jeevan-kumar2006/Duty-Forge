@@ -67,8 +67,7 @@ export const LoginPage: React.FC = () => {
           {/* Left Form */}
           <div className="md:col-span-6 p-7 flex flex-col justify-center">
             <div className="flex items-center gap-2 mb-3">
-              <Badge tone="navy">PS 1 • HRMS</Badge>
-              <Badge tone="brass">{t('app.syntheticBadge')}</Badge>
+              <Badge tone="navy">Shivamogga District Police</Badge>
             </div>
             <h1 className="text-xl font-bold text-navy-900">{t('login.heading')}</h1>
             <p className="text-xs text-slate-500 mt-1 mb-6">{t('login.subheading')}</p>
@@ -113,22 +112,16 @@ export const LoginPage: React.FC = () => {
 
             <div className="mt-6 pt-4 border-t border-slate-100 flex items-center gap-2 text-[11px] text-slate-500">
               <Shield className="w-3.5 h-3.5 text-navy-700 shrink-0" />
-              <span>{t('login.securityNotice')}</span>
+              <span>Role-based station and district access control</span>
             </div>
           </div>
 
           {/* Right Quick Role Switcher */}
           <div className="md:col-span-6 bg-navy-950 text-white p-7 flex flex-col justify-between">
             <div>
-              <h2 className="text-sm font-bold text-brass-300 uppercase tracking-wider">
+              <h2 className="text-sm font-bold text-brass-300 uppercase tracking-wider mb-4">
                 {t('login.demoAccounts')}
               </h2>
-              <p className="text-xs text-navy-200 mt-1 mb-4">
-                {t('login.demoPasswordNote')}:{' '}
-                <code className="px-1.5 py-0.5 bg-navy-800 rounded text-brass-200 font-mono">
-                  Demo@2026
-                </code>
-              </p>
 
               <div className="space-y-2">
                 {DEMO_USERS.map((item) => (
@@ -158,7 +151,7 @@ export const LoginPage: React.FC = () => {
             </div>
 
             <div className="mt-5 text-[10px] text-navy-300 border-t border-navy-800 pt-3">
-              Ground-truth twin: Vinobanagar PS (28-07-2026, drifts D1–D4) • Doddapete (donor) • Kote (shortage) • Tunga Nagar (override radar)
+              Shivamogga District Police • Station &amp; District Duty Management
             </div>
           </div>
         </div>

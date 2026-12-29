@@ -4,13 +4,33 @@ import { api, saveTokens, clearTokens, onOfflineChange } from '../api/client';
 
 export type WorkspaceKey = 'station' | 'command' | 'district' | 'me' | 'board';
 
+export function allowedWorkspacesForRole(role: Role): WorkspaceKey[] {
+  switch (role) {
+    case 'SP':
+    case 'DYSP':
+    case 'DCRB':
+    case 'SYSADMIN':
+      return ['district', 'board'];
+    case 'SHO':
+      return ['command', 'station', 'board'];
+    case 'ACTING_PSI':
+      return ['station', 'me', 'board'];
+    case 'SW':
+    case 'ASW':
+      return ['station', 'board'];
+    case 'PERSONNEL':
+    default:
+      return ['me'];
+  }
+}
+
 export function defaultWorkspaceForRole(role: Role): WorkspaceKey {
   switch (role) {
     case 'SW':
     case 'ASW':
+    case 'ACTING_PSI':
       return 'station';
     case 'SHO':
-    case 'ACTING_PSI':
       return 'command';
     case 'SP':
     case 'DYSP':

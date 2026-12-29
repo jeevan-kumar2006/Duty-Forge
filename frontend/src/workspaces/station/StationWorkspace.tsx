@@ -5,12 +5,9 @@ import {
   Upload,
   Plus,
   ClipboardCheck,
-  AlertTriangle,
   CheckCircle2,
   Send,
-  CalendarClock,
   Pin,
-  ShieldAlert,
   LayoutDashboard,
 } from 'lucide-react';
 import type {
@@ -28,18 +25,32 @@ import { useAuth } from '../../context/AuthContext';
 import { BalabalaBoard } from '../../board/BalabalaBoard';
 import { Badge, Button, Card, Modal } from '../../components/ui';
 
-type Tab = 'board' | 'personnel' | 'rollcall' | 'status' | 'drift' | 'broadcasts';
+type Tab = 'board' | 'personnel' | 'rollcall' | 'broadcasts';
+
+const STATUS_LABEL: Record<string, string> = {
+  AVAILABLE: 'Available',
+  ACTIVE_DUTY: 'On Duty',
+  POST_NIGHT_REST: 'Post-Night Rest',
+  W_OFF: 'Weekly Off',
+  CL: 'Casual Leave',
+  EL: 'Earned Leave',
+  C_OFF: 'Comp-Off',
+  COM_LEAVE: 'Commuted Leave',
+  DUE_FROM_LEAVE: 'Due from Leave',
+  ABSENT: 'Absent',
+  TRAINING: 'Training',
+  OOD: 'On Other Duty',
+  SPL_DUTY: 'Special Duty',
+};
 
 interface StationWorkspaceProps {
   stationId: number;
   initialTab?: Tab;
-  onTriggerDomino?: () => void;
 }
 
 export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
   stationId,
   initialTab = 'board',
-  onTriggerDomino,
 }) => {
   const { lang, t } = useI18n();
   const { user } = useAuth();
@@ -72,18 +83,7 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
 
   // Roll-call local state
   const [attendance, setAttendance] = useState<Record<string, 'PRESENT' | 'ABSENT' | 'RETURNED'>>({});
-
-  // Status entry form
-  const [statusForm, setStatusForm] = useState({
-    personnel_id: '',
-    status: 'CL' as DutyStatus,
-    from: '2026-07-29T08:00',
-    to: '2026-07-30T20:00',
-    location: '',
-    out_station: false,
-    cancel_woff_for_duty: false,
-    reason: '',
-  });
+  const [rollcallSearch, setRollcallSearch] = useState('');
 
   // Broadcast form
   const [bcEn, setBcEn] = useState('');
@@ -103,9 +103,6 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
     setBoard(b);
     setPersonnel(p);
     setBroadcasts(bc);
-    if (p.length && !statusForm.personnel_id) {
-      setStatusForm((f) => ({ ...f, personnel_id: p[0].id }));
-    }
   }, [stationId, date]);
 
   useEffect(() => {
@@ -158,31 +155,13 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
         present: attendance[p.id] !== 'ABSENT',
         reported_from: attendance[p.id] === 'RETURNED' ? ('DUE_FROM_LEAVE' as DutyStatus) : undefined,
       }));
-    const res = await api.submitRollCall(stationId, date, records);
-    await loadAll();
-    if (res.domino_triggered) {
-      showToast('CRITICAL absence detected! Domino alert dispatched to Command.');
-      onTriggerDomino?.();
-    } else {
-      showToast('Roll-call committed; pool & board conservation updated.');
+    if (records.length === 0) {
+      showToast('Mark at least one officer before saving roll call.');
+      return;
     }
-  };
-
-  const handleRecordStatus = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await api.recordStatus(statusForm);
+    await api.submitRollCall(stationId, date, records);
     await loadAll();
-    if (res.coff_minted) {
-      showToast('W/OFF cancelled for duty — priority C-OFF escrow credit minted atomically.');
-    } else {
-      showToast(`Status ${statusForm.status} recorded.`);
-    }
-  };
-
-  const handleResolveDrift = async (driftId: number, code: string) => {
-    const updated = await api.resolveDrift(driftId, `Resolved ${code} via Station Drift Resolver`);
-    setBoard(updated);
-    showToast(`Drift ${code} resolved. Δ = ${updated.conservation.delta}`);
+    showToast(`Roll-call saved for ${records.length} officer(s). Strength board updated.`);
   };
 
   const handlePostBroadcast = async (e: React.FormEvent) => {
@@ -201,17 +180,10 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
     showToast('Broadcast posted to station feed.');
   };
 
-  const tabs: { key: Tab; label: string; icon: React.ReactNode; badge?: number }[] = [
+  const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
     { key: 'board', label: t('nav.board'), icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
     { key: 'personnel', label: t('nav.personnel'), icon: <Users className="w-3.5 h-3.5" /> },
     { key: 'rollcall', label: t('nav.rollcall'), icon: <ClipboardCheck className="w-3.5 h-3.5" /> },
-    { key: 'status', label: t('nav.statusEntry'), icon: <CalendarClock className="w-3.5 h-3.5" /> },
-    {
-      key: 'drift',
-      label: t('nav.drift'),
-      icon: <ShieldAlert className="w-3.5 h-3.5" />,
-      badge: board?.drifts.length || undefined,
-    },
     { key: 'broadcasts', label: t('nav.broadcasts'), icon: <Send className="w-3.5 h-3.5" /> },
   ];
 
@@ -239,23 +211,12 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
           >
             {item.icon}
             {item.label}
-            {item.badge !== undefined && item.badge > 0 && (
-              <span className="ml-0.5 rounded-full bg-rose-600 text-white text-[10px] px-1.5 py-0.2 tabular-nums">
-                {item.badge}
-              </span>
-            )}
           </button>
         ))}
       </div>
 
       {/* Board */}
-      {tab === 'board' && board && (
-        <BalabalaBoard
-          board={board}
-          onDateChange={setDate}
-          onResolveDriftClick={() => setTab('drift')}
-        />
-      )}
+      {tab === 'board' && board && <BalabalaBoard board={board} onDateChange={setDate} />}
 
       {/* Personnel */}
       {tab === 'personnel' && (
@@ -381,13 +342,21 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
       {/* Roll-call */}
       {tab === 'rollcall' && (
         <Card
-          title={`${t('station.rollcallHeading')} — ${date}`}
-          subtitle={t('station.rollcallSub')}
+          title={`Daily Roll Call — ${date}`}
+          subtitle="Mark morning attendance and record officers returning from leave."
           actions={
-            <Button variant="primary" onClick={handleSubmitRollCall}>
-              <ClipboardCheck className="w-3.5 h-3.5" />
-              Commit Roll-Call
-            </Button>
+            <div className="flex items-center gap-2">
+              <input
+                value={rollcallSearch}
+                onChange={(e) => setRollcallSearch(e.target.value)}
+                placeholder="Search belt no. or name..."
+                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs w-48"
+              />
+              <Button variant="primary" onClick={handleSubmitRollCall}>
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                Save Roll Call
+              </Button>
+            </div>
           }
           bodyClassName="p-0"
         >
@@ -396,29 +365,33 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
               <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200">
                 <tr>
                   <th className="py-2 px-3">Officer</th>
-                  <th className="py-2 px-3">Previous Status</th>
+                  <th className="py-2 px-3">Current Status</th>
                   <th className="py-2 px-3">Roll-Call Marking</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {personnel
                   .filter((p) => !p.is_auxiliary)
-                  .slice(0, 14)
+                  .filter((p) => {
+                    const q = rollcallSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      (p.label ?? '').toLowerCase().includes(q) ||
+                      p.name_en.toLowerCase().includes(q) ||
+                      p.belt_no.toLowerCase().includes(q)
+                    );
+                  })
                   .map((p) => {
                     const mark = attendance[p.id];
+                    const stKey = p.current_status ?? 'AVAILABLE';
                     return (
                       <tr key={p.id} className="hover:bg-slate-50">
                         <td className="py-2 px-3 font-medium text-navy-900">
                           {p.label ?? `${p.rank}-${p.belt_no}`} — {p.name_en}
-                          {p.id === 'p-pc-1133' && (
-                            <Badge tone="danger" className="ml-2">
-                              CRITICAL SENTRY
-                            </Badge>
-                          )}
                         </td>
                         <td className="py-2 px-3">
-                          <Badge tone={p.current_status === 'DUE_FROM_LEAVE' ? 'warning' : 'neutral'}>
-                            {p.current_status}
+                          <Badge tone={stKey === 'DUE_FROM_LEAVE' ? 'warning' : stKey === 'ABSENT' ? 'danger' : 'neutral'}>
+                            {STATUS_LABEL[stKey] ?? stKey}
                           </Badge>
                         </td>
                         <td className="py-2 px-3">
@@ -437,13 +410,13 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
                             >
                               {t('station.markAbsent')}
                             </Button>
-                            {p.current_status === 'DUE_FROM_LEAVE' && (
+                            {stKey === 'DUE_FROM_LEAVE' && (
                               <Button
                                 size="sm"
                                 variant={mark === 'RETURNED' ? 'primary' : 'secondary'}
                                 onClick={() => setAttendance((a) => ({ ...a, [p.id]: 'RETURNED' }))}
                               >
-                                {t('station.recordReturn')} (D3)
+                                Mark Returned
                               </Button>
                             )}
                           </div>
@@ -454,141 +427,6 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
               </tbody>
             </table>
           </div>
-        </Card>
-      )}
-
-      {/* Status Entry */}
-      {tab === 'status' && (
-        <Card title={t('station.statusEntryTitle')} subtitle="Updates status_period timeline and triggers conservation twin check.">
-          <form onSubmit={handleRecordStatus} className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-3xl">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Officer</label>
-              <select
-                value={statusForm.personnel_id}
-                onChange={(e) => setStatusForm((f) => ({ ...f, personnel_id: e.target.value }))}
-                className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
-              >
-                {personnel.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label} — {p.name_en} ({p.current_status})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Status</label>
-              <select
-                value={statusForm.status}
-                onChange={(e) => setStatusForm((f) => ({ ...f, status: e.target.value as DutyStatus }))}
-                className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
-              >
-                {['W_OFF', 'CL', 'EL', 'C_OFF', 'COM_LEAVE', 'ABSENT', 'TRAINING', 'OOD', 'SPL_DUTY', 'DUE_FROM_LEAVE'].map(
-                  (s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ),
-                )}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">From</label>
-              <input
-                type="datetime-local"
-                value={statusForm.from}
-                onChange={(e) => setStatusForm((f) => ({ ...f, from: e.target.value }))}
-                className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">To</label>
-              <input
-                type="datetime-local"
-                value={statusForm.to}
-                onChange={(e) => setStatusForm((f) => ({ ...f, to: e.target.value }))}
-                className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Location (for transit buffer G10)</label>
-              <input
-                value={statusForm.location}
-                onChange={(e) => setStatusForm((f) => ({ ...f, location: e.target.value }))}
-                placeholder="e.g. Kundapura, Kadooru"
-                className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
-              />
-            </div>
-            <div className="flex flex-col justify-center gap-2 text-xs">
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={statusForm.out_station}
-                  onChange={(e) => setStatusForm((f) => ({ ...f, out_station: e.target.checked }))}
-                />
-                <span>Out-station duty/training (enables G10 transit rest)</span>
-              </label>
-              <label className="inline-flex items-center gap-2 text-amber-800 font-medium">
-                <input
-                  type="checkbox"
-                  checked={statusForm.cancel_woff_for_duty}
-                  onChange={(e) => setStatusForm((f) => ({ ...f, cancel_woff_for_duty: e.target.checked }))}
-                />
-                <span>Cancel W/OFF for emergency duty (mints C-OFF escrow)</span>
-              </label>
-            </div>
-            <div className="md:col-span-2 bg-amber-50 border border-amber-200 rounded-md p-2.5 text-[11px] text-amber-900">
-              {t('station.coffNotice')}
-            </div>
-            <div className="md:col-span-2">
-              <Button type="submit" variant="primary">
-                Save Status Period
-              </Button>
-            </div>
-          </form>
-        </Card>
-      )}
-
-      {/* Drift Resolver */}
-      {tab === 'drift' && (
-        <Card title={t('station.driftTitle')} subtitle={t('station.driftSub')}>
-          {!board?.drifts.length ? (
-            <div className="py-8 text-center">
-              <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto mb-2" />
-              <div className="text-sm font-bold text-emerald-900">
-                Conservation Invariant Satisfied (Δ = 0)
-              </div>
-              <p className="text-xs text-slate-500 mt-1">
-                Zero open drift flags. Roster publishing is unblocked.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {board.drifts.map((d) => (
-                <div
-                  key={d.id}
-                  className="border border-rose-200 bg-rose-50/40 rounded-lg p-3.5 flex flex-wrap items-start justify-between gap-3"
-                >
-                  <div className="space-y-1 max-w-2xl">
-                    <div className="flex items-center gap-2">
-                      <Badge tone="danger" className="font-mono font-bold">
-                        {d.code}
-                      </Badge>
-                      <span className="text-xs font-bold text-navy-900">{d.officer_label}</span>
-                      <Badge tone="warning">{d.kind}</Badge>
-                    </div>
-                    <p className="text-xs text-slate-800">{lang === 'kn' ? d.detail_kn : d.detail_en}</p>
-                    <p className="text-[11px] text-slate-500">
-                      <AlertTriangle className="w-3 h-3 inline text-amber-600 mr-1" />
-                      Rule: <span className="font-mono">{d.rule_hit}</span> • Fix: {d.suggested_action}
-                    </p>
-                  </div>
-                  <Button variant="primary" size="sm" onClick={() => handleResolveDrift(d.id, d.code)}>
-                    {t('station.resolve')} {d.code}
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
         </Card>
       )}
 

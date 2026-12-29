@@ -29,19 +29,29 @@
   background: #94a3b8;
 }
 
-/* A4 Print Styles for ಬಲಾಬಲ Station Board */
+/* Single-Page A4 Print Styles for Page 6 ಬಲಾಬಲ Station Board */
 @media print {
   @page {
     size: A4 portrait;
-    margin: 8mm;
+    margin: 6mm;
   }
 
+  html,
   body {
     background: #ffffff !important;
     color: #000000 !important;
-    font-size: 9.5pt !important;
+    font-size: 8pt !important;
+    line-height: 1.2 !important;
+    margin: 0 !important;
+    padding: 0 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
   }
 
   .no-print {
@@ -58,18 +68,31 @@
   }
 
   .print-board {
-    border: 1.5px solid #0f172a !important;
+    border: 1.5px solid #000000 !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
+    page-break-inside: avoid;
     break-inside: avoid;
+  }
+
+  .p6-top-grid {
+    display: grid !important;
+    grid-template-columns: 4fr 8fr !important;
+  }
+
+  .p6-two-col {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
   }
 
   .print-board table {
     border-collapse: collapse !important;
+    font-size: 7.8pt !important;
   }
 
   .print-board th,
   .print-board td {
-    border: 1px solid #334155 !important;
-    padding: 3px 5px !important;
+    border: 1px solid #1e293b !important;
+    padding: 2px 4px !important;
   }
 }

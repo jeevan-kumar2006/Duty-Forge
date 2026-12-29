@@ -9,8 +9,6 @@ import {
   Lock,
   History,
   Settings,
-  Zap,
-  GitBranch,
   CalendarX,
   HelpCircle,
   Edit3,
@@ -22,8 +20,6 @@ import type {
   RosterAssignment,
   CandidateOption,
   LeaveRequest,
-  ShockwaveReport,
-  DominoPlan,
   DutyTemplate,
   ContinuityPin,
   RuleConfig,
@@ -34,22 +30,18 @@ import { useI18n } from '../../i18n';
 import { Badge, Button, Card, Drawer, Modal, StatTile } from '../../components/ui';
 import { DeploymentDonut, GiniIndicator, UnfilledFunnelChart } from '../../components/Charts';
 
-type Tab = 'overview' | 'roster' | 'unfilled' | 'approvals' | 'leaves' | 'domino' | 'settings';
+type Tab = 'overview' | 'roster' | 'unfilled' | 'approvals' | 'leaves' | 'settings';
 
 interface CommandWorkspaceProps {
   stationId: number;
   stations: Station[];
   onOpenBoard: () => void;
-  dominoAutoOpen?: boolean;
-  onDominoHandled?: () => void;
 }
 
 export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
   stationId,
   stations,
   onOpenBoard,
-  dominoAutoOpen,
-  onDominoHandled,
 }) => {
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>('roster');
@@ -71,13 +63,6 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
   const [reasonText, setReasonText] = useState('');
   const [forceSoft, setForceSoft] = useState(false);
   const [overrideError, setOverrideError] = useState<{ msg: string; hard: boolean } | null>(null);
-
-  // Pre-flight shockwave modal
-  const [preflightLeave, setPreflightLeave] = useState<LeaveRequest | null>(null);
-  const [preflightReport, setPreflightReport] = useState<ShockwaveReport | null>(null);
-
-  // Domino plan
-  const [dominoPlan, setDominoPlan] = useState<DominoPlan | null>(null);
 
   // Rules editor
   const currentStation = stations.find((s) => s.id === stationId);
@@ -115,20 +100,12 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     if (currentStation) setRuleDraft(structuredClone(currentStation.rule_config_json));
   }, [currentStation]);
 
-  useEffect(() => {
-    if (dominoAutoOpen && roster) {
-      setTab('domino');
-      api.planDomino(roster.id, 'p-pc-1133').then(setDominoPlan).catch(() => {});
-      onDominoHandled?.();
-    }
-  }, [dominoAutoOpen, onDominoHandled, roster]);
-
   const handleGenerate = async () => {
     setGenerating(true);
     try {
       const r = await api.generateRoster(stationId, '2026-07-28');
       setRoster(r);
-      flash('ok', `Weekly roster v${r.version} generated in ${r.metrics.generation_ms} ms (Gini ${r.metrics.gini.toFixed(2)}).`);
+      flash('ok', `Weekly roster v${r.version} generated.`);
     } finally {
       setGenerating(false);
     }
@@ -182,7 +159,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       });
       setRoster(updated);
       setOverrideTarget(null);
-      flash('ok', `Override committed (v${updated.version}). Affected personnel queued for SSE notify.`);
+      flash('ok', `Assignment updated (v${updated.version}). Affected officer will be notified.`);
     } catch (err) {
       if (err instanceof ApiError) {
         setOverrideError({ msg: err.message, hard: err.isSoftRule === false });
@@ -195,44 +172,27 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     try {
       const updated = await api.transitionRoster(roster.id, action);
       setRoster(updated);
-      flash('ok', `Roster transitioned to ${updated.state} (v${updated.version}).`);
+      flash('ok', `Roster status updated to ${updated.state} (v${updated.version}).`);
     } catch (err) {
       if (err instanceof ApiError) flash('err', err.message);
     }
   };
 
-  const handleOpenPreflight = async (lv: LeaveRequest) => {
-    setPreflightLeave(lv);
-    const rep = await api.preflightLeave(lv.id);
-    setPreflightReport(rep);
-  };
-
   const handleLeaveDecision = async (lvId: string, action: 'approve' | 'reject') => {
-    await api.decideLeave(lvId, action);
-    setPreflightLeave(null);
-    setPreflightReport(null);
-    const list = await api.getLeaves();
-    setLeaves(list);
-    flash('ok', `Leave request ${action === 'approve' ? 'approved (status_period updated)' : 'rejected'}.`);
-  };
-
-  const handlePlanDomino = async () => {
-    if (!roster) return;
-    const plan = await api.planDomino(roster.id, 'p-pc-1133');
-    setDominoPlan(plan);
-  };
-
-  const handleCommitDomino = async () => {
-    if (!dominoPlan) return;
-    const committed = await api.commitDomino(dominoPlan.id);
-    setDominoPlan(committed);
-    flash('ok', '2-Hop Domino plan committed atomically. Conservation Δ = 0 preserved.');
+    try {
+      await api.decideLeave(lvId, action);
+      const list = await api.getLeaves();
+      setLeaves(list);
+      flash('ok', `Leave request ${action === 'approve' ? 'approved and leave balance updated' : 'rejected'}.`);
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to update leave request.');
+    }
   };
 
   const handleSaveRules = async () => {
     if (!ruleDraft) return;
     const updated = await api.updateRules(stationId, ruleDraft);
-    flash('ok', `Rules saved — bumped to rule_config_version v${updated.rule_config_version}.`);
+    flash('ok', `Station duty rules saved (v${updated.rule_config_version}).`);
   };
 
   // Group assignments into duty × day matrix
@@ -289,7 +249,6 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       icon: <CalendarX className="w-3.5 h-3.5" />,
       badge: leaves.filter((l) => l.state === 'PENDING').length || undefined,
     },
-    { key: 'domino', label: t('nav.domino'), icon: <GitBranch className="w-3.5 h-3.5" /> },
     { key: 'settings', label: t('nav.settings'), icon: <Settings className="w-3.5 h-3.5" /> },
   ];
 
@@ -369,28 +328,28 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
         <div className="space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <StatTile
-              label="Filled Assignments"
+              label="Filled Duties"
               value={roster.metrics.filled_count}
-              hint={`Generated in ${roster.metrics.generation_ms} ms`}
+              hint="Active assignments this week"
               tone="navy"
             />
             <StatTile
-              label="SU Gini (Target ≤ 0.15)"
+              label="Workload Balance"
               value={roster.metrics.gini.toFixed(2)}
               hint={`Max consecutive nights: ${roster.metrics.max_consec_nights}`}
               tone={roster.metrics.gini <= 0.15 ? 'success' : 'warning'}
             />
             <StatTile
-              label="Unfilled Slots"
+              label="Unfilled Duties"
               value={roster.metrics.unfilled_count}
-              hint="Root-cause funnel attached"
+              hint="Needs replacement or review"
               tone={roster.metrics.unfilled_count > 0 ? 'warning' : 'success'}
             />
             <StatTile
-              label="Conservation Twin"
-              value={`Δ = ${roster.conservation_delta}`}
-              hint={`${roster.open_drifts} open drift flag(s)`}
-              tone={publishBlocked ? 'danger' : 'success'}
+              label="Roster Status"
+              value={roster.state}
+              hint={`Version v${roster.version}`}
+              tone={roster.state === 'PUBLISHED' ? 'success' : 'navy'}
             />
           </div>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -683,123 +642,55 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Leave Queue + Shockwave */}
+      {/* Leave Queue */}
       {tab === 'leaves' && (
-        <Card title="Leave Request Queue" subtitle="Run 72-h Pre-Flight Shockwave (<20 ms) before approving to expose delayed post-night cliffs.">
-          <div className="space-y-3">
-            {leaves.map((lv) => (
-              <div
-                key={lv.id}
-                className="border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-navy-900">
-                      {lv.officer_label} — {lv.officer_name}
-                    </span>
-                    <Badge tone="info">{lv.kind}</Badge>
-                    <Badge
-                      tone={
-                        lv.state === 'APPROVED'
-                          ? 'success'
-                          : lv.state === 'REJECTED'
-                            ? 'danger'
-                            : 'warning'
-                      }
-                    >
-                      {lv.state}
-                    </Badge>
-                  </div>
-                  <div className="text-slate-600 mt-1 tabular-nums">
-                    {lv.from_date} → {lv.to_date} ({lv.days} day{lv.days > 1 ? 's' : ''}) • {lv.reason}
-                  </div>
-                </div>
-                {lv.state === 'PENDING' && (
-                  <div className="flex items-center gap-2">
-                    <Button size="sm" variant="primary" onClick={() => handleOpenPreflight(lv)}>
-                      <Zap className="w-3.5 h-3.5" />
-                      {t('command.runPreflight')}
-                    </Button>
-                    <Button size="sm" variant="danger" onClick={() => handleLeaveDecision(lv.id, 'reject')}>
-                      Reject
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
-
-      {/* 2-Hop Domino Relief */}
-      {tab === 'domino' && (
-        <Card
-          title={t('command.dominoTitle')}
-          subtitle="Reserve → 1-hop swap → 2-hop augmenting path minimizing disruption cost with atomic FOR UPDATE commit."
-          actions={
-            <Button variant="primary" size="sm" onClick={handlePlanDomino}>
-              <GitBranch className="w-3.5 h-3.5" />
-              Compute 2-Hop Plan
-            </Button>
-          }
-        >
-          {!dominoPlan ? (
-            <div className="py-10 text-center text-xs text-slate-500">
-              Click <strong>Compute 2-Hop Plan</strong> (or mark PC-1133 ABSENT during roll-call) to generate a relief chain.
-            </div>
+        <Card title="Leave Approval Queue" subtitle="Review and approve or reject station leave requests. Approved leave automatically updates availability and balance.">
+          {leaves.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-500">No leave requests found for this station.</div>
           ) : (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-navy-50 border border-navy-200 rounded-lg p-3 text-xs">
-                <div>
-                  <span className="text-slate-500">Triggered by:</span>{' '}
-                  <strong className="text-navy-900">{dominoPlan.trigger_slot}</strong> —{' '}
-                  <span className="text-rose-700 font-semibold">{dominoPlan.absent_officer} ABSENT</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge tone="navy">{dominoPlan.hops} Hops</Badge>
-                  <Badge tone="warning">Cost: {dominoPlan.cost.toFixed(2)}</Badge>
-                  <Badge tone={dominoPlan.state === 'COMMITTED' ? 'success' : 'info'}>
-                    {dominoPlan.state}
-                  </Badge>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                {dominoPlan.steps.map((s) => (
-                  <div
-                    key={s.hop}
-                    className="border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 text-xs bg-white"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="w-6 h-6 rounded-full bg-navy-900 text-white font-bold text-[11px] flex items-center justify-center">
-                        {s.hop}
-                      </span>
-                      <div>
-                        <div className="font-bold text-navy-900">
-                          {s.officer_label} ({s.officer_name}):{' '}
-                          <span className="font-mono text-slate-500">{s.from_slot}</span> →{' '}
-                          <span className="font-mono text-emerald-700">{s.to_slot}</span>
-                        </div>
-                        <div className="text-[11px] text-slate-500">{s.note}</div>
-                      </div>
-                    </div>
-                    <Badge tone="neutral">+{s.delta_su} SU</Badge>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                <span className="text-xs text-emerald-700 font-semibold">
-                  Post-commit conservation invariant: Δ = {dominoPlan.resulting_delta}
-                </span>
-                <Button
-                  variant="success"
-                  disabled={dominoPlan.state === 'COMMITTED'}
-                  onClick={handleCommitDomino}
+            <div className="space-y-3">
+              {leaves.map((lv) => (
+                <div
+                  key={lv.id}
+                  className="border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
                 >
-                  {dominoPlan.state === 'COMMITTED' ? 'Committed ✓' : t('command.commitDomino')}
-                </Button>
-              </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-navy-900">
+                        {lv.officer_label}
+                        {lv.officer_name ? ` — ${lv.officer_name}` : ''}
+                      </span>
+                      <Badge tone="info">{lv.kind}</Badge>
+                      <Badge
+                        tone={
+                          lv.state === 'APPROVED'
+                            ? 'success'
+                            : lv.state === 'REJECTED'
+                              ? 'danger'
+                              : 'warning'
+                        }
+                      >
+                        {lv.state}
+                      </Badge>
+                    </div>
+                    <div className="text-slate-600 mt-1 tabular-nums">
+                      {lv.from_date} → {lv.to_date} ({lv.days} day{lv.days > 1 ? 's' : ''})
+                      {lv.reason ? ` • ${lv.reason}` : ''}
+                    </div>
+                  </div>
+                  {lv.state === 'PENDING' && (
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" variant="success" onClick={() => handleLeaveDecision(lv.id, 'approve')}>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Approve
+                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => handleLeaveDecision(lv.id, 'reject')}>
+                        Reject
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </Card>
@@ -1192,7 +1083,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
               value={reasonText}
               onChange={(e) => setReasonText(e.target.value)}
               className="w-full rounded border border-slate-300 px-2.5 py-1.5"
-              placeholder="Provide explicit operational justification for audit & forensic radar…"
+              placeholder="Provide operational reason for this reassignment..."
             />
           </div>
 
@@ -1208,82 +1099,6 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
             </div>
           )}
         </div>
-      </Modal>
-
-      {/* 72-h Leave Pre-Flight Shockwave Modal */}
-      <Modal
-        open={Boolean(preflightLeave)}
-        onClose={() => setPreflightLeave(null)}
-        title={t('command.preflightTitle')}
-        subtitle={
-          preflightLeave
-            ? `${preflightLeave.officer_label} (${preflightLeave.kind}: ${preflightLeave.from_date} → ${preflightLeave.to_date})`
-            : ''
-        }
-        footer={
-          preflightLeave && (
-            <>
-              <Button onClick={() => setPreflightLeave(null)}>{t('app.cancel')}</Button>
-              <Button variant="danger" onClick={() => handleLeaveDecision(preflightLeave.id, 'reject')}>
-                Reject Leave
-              </Button>
-              <Button
-                variant={preflightReport?.ok ? 'success' : 'secondary'}
-                onClick={() => handleLeaveDecision(preflightLeave.id, 'approve')}
-              >
-                {preflightReport?.ok ? 'Approve Leave' : 'Approve Anyway (Logged)'}
-              </Button>
-            </>
-          )
-        }
-      >
-        {preflightReport && (
-          <div className="space-y-3 text-xs">
-            <div
-              className={`p-3 rounded-lg border flex items-center justify-between ${
-                preflightReport.ok
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                  : 'bg-rose-50 border-rose-300 text-rose-900'
-              }`}
-            >
-              <span className="font-bold flex items-center gap-1.5">
-                {preflightReport.ok ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-rose-600" />
-                )}
-                {preflightReport.ok
-                  ? 'Safe — Zero critical cliffs in 72h horizon'
-                  : `${preflightReport.cliffs.length} Cliff(s) Detected in 72h Horizon`}
-              </span>
-              <Badge tone="neutral">{preflightReport.latency_ms.toFixed(1)} ms</Badge>
-            </div>
-
-            {preflightReport.cliffs.map((c, i) => (
-              <div key={i} className="border border-rose-200 bg-rose-50/40 rounded-lg p-3">
-                <div className="flex items-center justify-between font-bold text-navy-900">
-                  <span>
-                    {c.tpl_name} ({c.tpl_code})
-                  </span>
-                  <span className="font-mono text-rose-700">
-                    Slack: {c.base_slack} → {c.new_slack}
-                  </span>
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 mt-0.5">{c.block_start}</div>
-                <p className="text-xs text-slate-700 mt-1">{c.cause}</p>
-              </div>
-            ))}
-
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-              <div className="font-bold text-navy-900 mb-1">Engine Suggestions</div>
-              <ul className="list-disc pl-4 space-y-1 text-slate-700">
-                {preflightReport.suggestions.map((s) => (
-                  <li key={s}>{s}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        )}
       </Modal>
     </div>
   );

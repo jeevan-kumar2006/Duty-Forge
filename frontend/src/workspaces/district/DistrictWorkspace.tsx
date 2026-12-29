@@ -8,10 +8,8 @@ import {
   ShieldCheck,
   Radar,
   FileDown,
-  Link2,
   Lock,
   AlertTriangle,
-  CheckCircle2,
   Info,
 } from 'lucide-react';
 import type {
@@ -22,8 +20,6 @@ import type {
   ReasonCluster,
   ForensicFlag,
   ReportJob,
-  AuditEntry,
-  AuditVerifyResult,
 } from '../../types/api';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
@@ -31,7 +27,7 @@ import { useI18n } from '../../i18n';
 import { Badge, Button, Card, StatTile } from '../../components/ui';
 import { BurdenScatterChart, GiniIndicator } from '../../components/Charts';
 
-type Tab = 'map' | 'grid' | 'shortages' | 'equity' | 'harvest' | 'radar' | 'reports' | 'audit';
+type Tab = 'map' | 'grid' | 'shortages' | 'equity' | 'harvest' | 'radar' | 'reports';
 
 const REPORT_DEFS: { code: ReportJob['code']; en: string; kn: string }[] = [
   { code: 'R1', en: 'Strength Summary', kn: 'ಬಲಾಬಲ ಸಾರಾಂಶ' },
@@ -54,12 +50,10 @@ export const DistrictWorkspace: React.FC = () => {
   const [burden, setBurden] = useState<ForensicBurdenPoint[]>([]);
   const [clusters, setClusters] = useState<ReasonCluster[]>([]);
   const [flags, setFlags] = useState<ForensicFlag[]>([]);
-  const [audit, setAudit] = useState<AuditEntry[]>([]);
-  const [verifyRes, setVerifyRes] = useState<AuditVerifyResult | null>(null);
   const [reportJobs, setReportJobs] = useState<ReportJob[]>([]);
   const [reportStation, setReportStation] = useState('ALL');
 
-  // Harvest planner state
+  // Bandobast planner state
   const [harvestForm, setHarvestForm] = useState({
     event_name: 'Town Hall VIP Bandobast',
     window: '2026-08-02 10:00–16:00 (6h)',
@@ -69,7 +63,6 @@ export const DistrictWorkspace: React.FC = () => {
   });
   const [harvestPlan, setHarvestPlan] = useState<HarvestPlan | null>(null);
 
-  const canAudit = ['SP', 'DCRB', 'SYSADMIN'].includes(user?.role ?? '');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -92,9 +85,6 @@ export const DistrictWorkspace: React.FC = () => {
       } else if (tab === 'shortages') {
         const rows = await api.getShortages();
         if (active) setShortages(rows);
-      } else if (tab === 'audit' && canAudit) {
-        const entries = await api.getAudit();
-        if (active) setAudit(entries);
       } else if (tab !== 'harvest') {
         const rows = await api.getDistrictDashboard();
         if (active) setStations(user?.role === 'DYSP' && user.subdivision_id
@@ -106,7 +96,7 @@ export const DistrictWorkspace: React.FC = () => {
       if (active) setError(err instanceof Error ? err.message : 'Unable to load district data.');
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [tab, user, canAudit, retry]);
+  }, [tab, user, retry]);
 
   const handleRunHarvest = async () => {
     const plan = await api.simulateHarvest({
@@ -116,14 +106,6 @@ export const DistrictWorkspace: React.FC = () => {
       quota: { PC: harvestForm.pc, HC: harvestForm.hc },
     });
     setHarvestPlan(plan);
-  };
-
-  const handleVerifyAudit = async () => {
-    try {
-      setVerifyRes(await api.verifyAuditChain());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to verify audit.');
-    }
   };
 
   const handleExport = async (code: ReportJob['code'], fmt: 'pdf' | 'csv') => {
@@ -144,13 +126,12 @@ export const DistrictWorkspace: React.FC = () => {
 
   const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
     { key: 'grid', label: t('nav.districtGrid'), icon: <Building2 className="w-3.5 h-3.5" /> },
-    ...(['SP','DYSP'].includes(user?.role ?? '') ? [{ key: 'map' as const, label: lang === 'kn' ? 'ನಕ್ಷೆ ಮತ್ತು ತುರ್ತು ಸೇವೆ' : 'Map & emergencies', icon: <MapPinned size={15}/> }] : []),
+    ...(['SP','DYSP'].includes(user?.role ?? '') ? [{ key: 'map' as const, label: lang === 'kn' ? 'ನಕ್ಷೆ ಮತ್ತು ತುರ್ತು ಸೇವೆ' : 'Map & Emergencies', icon: <MapPinned size={15}/> }] : []),
     { key: 'shortages', label: t('nav.shortages'), icon: <Flame className="w-3.5 h-3.5" /> },
-    { key: 'equity', label: t('nav.equity'), icon: <Scale className="w-3.5 h-3.5" /> },
-    { key: 'harvest', label: t('nav.harvest'), icon: <ShieldCheck className="w-3.5 h-3.5" /> },
-    { key: 'radar', label: t('nav.radar'), icon: <Radar className="w-3.5 h-3.5" /> },
+    { key: 'equity', label: 'Workload Balance', icon: <Scale className="w-3.5 h-3.5" /> },
+    { key: 'harvest', label: 'Bandobast Planner', icon: <ShieldCheck className="w-3.5 h-3.5" /> },
+    { key: 'radar', label: 'Override Review', icon: <Radar className="w-3.5 h-3.5" /> },
     { key: 'reports', label: t('nav.reports'), icon: <FileDown className="w-3.5 h-3.5" /> },
-    { key: 'audit', label: t('nav.audit'), icon: <Link2 className="w-3.5 h-3.5" /> },
   ];
 
   return (
@@ -165,12 +146,11 @@ export const DistrictWorkspace: React.FC = () => {
             Showing <strong>{stations.length}</strong> police station(s) in Shivamogga District
           </span>
         </div>
-        <span className="text-[11px] text-slate-400">Row-level RBAC enforced server-side</span>
       </div>
 
       {/* Sub-tabs */}
       <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
-        {tabs.filter(item => item.key !== 'audit' || canAudit).map((item) => (
+        {tabs.map((item) => (
           <button
             key={item.key}
             onClick={() => setTab(item.key)}
@@ -244,10 +224,8 @@ export const DistrictWorkspace: React.FC = () => {
                         <GiniIndicator value={s.gini} />
                       </td>
                       <td className="py-2.5 px-3">
-                        {s.open_drifts > 0 ? (
-                          <Badge tone="danger">{s.open_drifts} Drift</Badge>
-                        ) : s.deficit > 0 ? (
-                          <Badge tone="warning">Deficit −{s.deficit}</Badge>
+                        {s.deficit > 0 ? (
+                          <Badge tone="warning">Shortage −{s.deficit}</Badge>
                         ) : (
                           <Badge tone="success">Balanced</Badge>
                         )}
@@ -470,7 +448,7 @@ export const DistrictWorkspace: React.FC = () => {
             </div>
           </div>
 
-          <Card title="Override Reason Semantic Clusters (Local MiniLM / Vector Fallback)">
+          <Card title="Override Reason Categories">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               {clusters.map((cl) => (
                 <div
@@ -505,7 +483,7 @@ export const DistrictWorkspace: React.FC = () => {
         <div className="space-y-4">
           <Card
             title={t('district.reportsTitle')}
-            subtitle="Generated PDF/CSV reports include user metadata and SHA-256 integrity hash footer."
+            subtitle="Export operational reports in PDF or CSV format."
             actions={
               <select
                 value={reportStation}
@@ -544,13 +522,12 @@ export const DistrictWorkspace: React.FC = () => {
           </Card>
 
           {reportJobs.length > 0 && (
-            <Card title="Recent Export Jobs (SHA-256 Footer Verification)">
+            <Card title="Recent Exports">
               <div className="divide-y divide-slate-100 text-xs">
                 {reportJobs.map((j) => (
                   <div key={j.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <Badge tone="success">{j.code} {j.fmt.toUpperCase()}</Badge>{' '}
-                      <span className="font-mono text-[11px] text-slate-600 ml-2">sha256: {j.sha256}</span>
+                      <Badge tone="success">{j.code} {j.fmt.toUpperCase()}</Badge>
                     </div>
                     <span className="text-[11px] text-slate-400">{j.generated_at.slice(0, 19).replace('T', ' ')}</span>
                   </div>
@@ -559,79 +536,6 @@ export const DistrictWorkspace: React.FC = () => {
             </Card>
           )}
         </div>
-      )}
-
-      {/* Audit Log & SHA-256 Chain Verify */}
-      {tab === 'audit' && canAudit && (
-        <Card
-          title={t('district.auditTitle')}
-          subtitle="UPDATE/DELETE/TRUNCATE revoked and trigger-blocked. Verify full cryptographic hash chain below."
-          actions={
-            <Button variant="primary" size="sm" onClick={handleVerifyAudit}>
-              <Link2 className="w-3.5 h-3.5" />
-              {t('district.verifyChain')}
-            </Button>
-          }
-          bodyClassName="p-0"
-        >
-          {verifyRes && (
-            <div
-              className={`m-3 p-3 rounded-lg border text-xs flex items-center justify-between ${
-                verifyRes.ok
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                  : 'bg-rose-50 border-rose-300 text-rose-900'
-              }`}
-            >
-              <span className="font-bold flex items-center gap-2">
-                {verifyRes.ok ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-rose-600" />
-                )}
-                {verifyRes.ok ? t('district.chainValid') : t('district.chainBroken')} ({verifyRes.checked_rows} rows)
-              </span>
-              <code className="font-mono text-[11px]">
-                tip: {verifyRes.last_hash ? `${verifyRes.last_hash.slice(0, 20)}…` : 'ok'}
-              </code>
-            </div>
-          )}
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200">
-                <tr>
-                  <th className="py-2 px-3">ID</th>
-                  <th className="py-2 px-3">Timestamp</th>
-                  <th className="py-2 px-3">Actor / Role</th>
-                  <th className="py-2 px-3">Action</th>
-                  <th className="py-2 px-3">Reason</th>
-                  <th className="py-2 px-3">SHA-256 Hash</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {audit.map((a) => (
-                  <tr key={a.id} className="hover:bg-slate-50">
-                    <td className="py-2 px-3 font-mono tabular-nums text-slate-500">#{a.id}</td>
-                    <td className="py-2 px-3 font-mono text-[11px] tabular-nums whitespace-nowrap">
-                      {a.at.slice(0, 19).replace('T', ' ')}
-                    </td>
-                    <td className="py-2 px-3">
-                      <div className="font-semibold text-navy-900">{a.actor}</div>
-                      <div className="text-[10px] text-slate-500">
-                        {a.actor_role}
-                        {a.acting_for && ` • acting_for: ${a.acting_for}`}
-                      </div>
-                    </td>
-                    <td className="py-2 px-3">
-                      <Badge tone="navy">{a.action}</Badge>
-                    </td>
-                    <td className="py-2 px-3 text-slate-600 max-w-xs truncate">{a.reason ?? '—'}</td>
-                    <td className="py-2 px-3 font-mono text-[10px] text-slate-500">{a.row_hash}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
       )}
       </>
       )}

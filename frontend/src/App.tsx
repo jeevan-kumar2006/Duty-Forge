@@ -1,5 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { AuthProvider, useAuth, defaultWorkspaceForRole, type WorkspaceKey } from './context/AuthContext';
+import {
+  AuthProvider,
+  useAuth,
+  allowedWorkspacesForRole,
+  defaultWorkspaceForRole,
+  type WorkspaceKey,
+} from './context/AuthContext';
 import { I18nProvider } from './i18n';
 import { api } from './api/client';
 import { useSSE } from './hooks/useSSE';
@@ -15,18 +21,18 @@ import { BalabalaBoard } from './board/BalabalaBoard';
 const AuthenticatedApp: React.FC = () => {
   const { user } = useAuth();
   const [workspace, setWorkspace] = useState<WorkspaceKey>(() =>
-    user ? defaultWorkspaceForRole(user.role) : 'command',
+    user ? defaultWorkspaceForRole(user.role) : 'me',
   );
   const [stations, setStations] = useState<Station[]>([]);
   const [stationId, setStationId] = useState<number>(user?.station_id ?? 1);
   const [boardDate, setBoardDate] = useState('2026-07-28');
   const [sharedBoard, setSharedBoard] = useState<StationBoard | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [dominoAutoOpen, setDominoAutoOpen] = useState(false);
 
   useEffect(() => {
     if (user) {
-      setWorkspace(defaultWorkspaceForRole(user.role));
+      const allowed = allowedWorkspacesForRole(user.role);
+      setWorkspace((prev) => (allowed.includes(prev) ? prev : defaultWorkspaceForRole(user.role)));
       if (user.station_id) setStationId(user.station_id);
     }
   }, [user]);
@@ -54,7 +60,8 @@ const AuthenticatedApp: React.FC = () => {
     }, 30000);
     return () => clearInterval(timer);
   }, [user]);
-  const sseStatus = useSSE(Boolean(user), () => {
+
+  useSSE(Boolean(user), () => {
     window.dispatchEvent(new Event('df:refresh'));
     api.getNotifications().then(setNotifications);
     if (workspace === 'board') {
@@ -69,43 +76,33 @@ const AuthenticatedApp: React.FC = () => {
 
   if (!user) return <LoginPage />;
 
+  const allowed = allowedWorkspacesForRole(user.role);
+  const activeWorkspace = allowed.includes(workspace) ? workspace : defaultWorkspaceForRole(user.role);
+
   return (
     <AppShell
-      activeWorkspace={workspace}
-      onSelectWorkspace={setWorkspace}
+      activeWorkspace={activeWorkspace}
+      onSelectWorkspace={(w) => {
+        if (allowed.includes(w)) setWorkspace(w);
+      }}
       stations={stations}
       stationId={stationId}
       onStationChange={setStationId}
-      sseStatus={sseStatus}
       notifications={notifications}
       onMarkRead={handleMarkRead}
     >
-      {workspace === 'station' && (
-        <StationWorkspace
-          stationId={stationId}
-          onTriggerDomino={() => {
-            setDominoAutoOpen(true);
-            setWorkspace('command');
-          }}
-        />
-      )}
-      {workspace === 'command' && (
+      {activeWorkspace === 'station' && <StationWorkspace stationId={stationId} />}
+      {activeWorkspace === 'command' && (
         <CommandWorkspace
           stationId={stationId}
           stations={stations}
           onOpenBoard={() => setWorkspace('board')}
-          dominoAutoOpen={dominoAutoOpen}
-          onDominoHandled={() => setDominoAutoOpen(false)}
         />
       )}
-      {workspace === 'district' && <DistrictWorkspace />}
-      {workspace === 'me' && <MyDutyWorkspace />}
-      {workspace === 'board' && sharedBoard && (
-        <BalabalaBoard
-          board={sharedBoard}
-          onDateChange={setBoardDate}
-          onResolveDriftClick={() => setWorkspace('station')}
-        />
+      {activeWorkspace === 'district' && <DistrictWorkspace />}
+      {activeWorkspace === 'me' && <MyDutyWorkspace />}
+      {activeWorkspace === 'board' && sharedBoard && (
+        <BalabalaBoard board={sharedBoard} onDateChange={setBoardDate} />
       )}
     </AppShell>
   );

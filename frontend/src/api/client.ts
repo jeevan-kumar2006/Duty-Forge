@@ -690,7 +690,66 @@ export const api = {
 
   async getPersonnelLedger(personnelId: string): Promise<PersonnelLedger> {
     return withFallback(
-      () => rawRequest<PersonnelLedger>(`/personnel/${personnelId}/ledger`),
+      async (): Promise<PersonnelLedger> => {
+        const raw = await rawRequest<Record<string, unknown>>(`/personnel/${personnelId}/ledger`);
+        const rawCredits = Array.isArray(raw.coff_credits)
+          ? (raw.coff_credits as Record<string, unknown>[])
+          : [];
+        const rawSeries = Array.isArray(raw.history)
+          ? (raw.history as Record<string, unknown>[])
+          : Array.isArray(raw.strain_series)
+            ? (raw.strain_series as Record<string, unknown>[])
+            : [];
+        const upcoming = Array.isArray(raw.upcoming_duties)
+          ? (raw.upcoming_duties as Record<string, unknown>[])
+          : [];
+        const history = rawSeries.map((h) => {
+          const isNight = Boolean(h.is_night ?? Number(h.nights ?? 0) > 0);
+          return {
+            date: String(h.date ?? ''),
+            duty: String(
+              h.duty ??
+                (isNight ? 'Night Shift Duty' : 'Day Shift Duty'),
+            ),
+            su: Number(h.su ?? 0),
+            is_night: isNight,
+          };
+        });
+        // Compute trailing consecutive nights from series if backend didn't send consec_nights
+        let consec = Number(raw.consec_nights ?? 0);
+        if (!raw.consec_nights && rawSeries.length > 0) {
+          let streak = 0;
+          for (let i = rawSeries.length - 1; i >= 0; i--) {
+            if (Number(rawSeries[i]?.nights ?? 0) > 0) streak += 1;
+            else break;
+          }
+          consec = streak;
+        }
+        return {
+          personnel_id: String(raw.personnel_id ?? personnelId),
+          su_28d: Number(raw.su_28d ?? 0),
+          nights_28d: Number(raw.nights_28d ?? 0),
+          consec_nights: consec,
+          station_median_su: Number(raw.station_median_su ?? 0),
+          coff_credits: rawCredits.map((c, idx) => ({
+            id: Number(c.id ?? idx + 1),
+            personnel_id: String(c.personnel_id ?? raw.personnel_id ?? personnelId),
+            earned_on: String(c.earned_on ?? ''),
+            expires_on: String(c.expires_on ?? ''),
+            state: (String(c.state ?? 'ESCROW') as 'ESCROW' | 'REDEEMED' | 'EXPIRED'),
+            source_note: String(c.source_note ?? 'Compensatory off credit'),
+          })),
+          history:
+            history.length > 0
+              ? history
+              : upcoming.map((u) => ({
+                  date: String(u.start ?? '').slice(0, 10),
+                  duty: String(u.tpl_name_en ?? u.tpl_code ?? 'Assigned Duty'),
+                  su: 1.0,
+                  is_night: String(u.tpl_code ?? '').includes('_N') || String(u.tpl_code ?? '').startsWith('NB'),
+                })),
+        };
+      },
       () => ({ ...DEMO_LEDGER, personnel_id: personnelId }),
     );
   },
@@ -1050,18 +1109,67 @@ export const api = {
     );
   },
 
-  // Leaves & Shockwave
+  // Leaves
   async getLeaves(state?: string): Promise<LeaveRequest[]> {
     const q = state ? `?state=${encodeURIComponent(state)}` : '';
     return withFallback(
-      () => rawRequest<LeaveRequest[]>(`/leave${q}`),
+      async (): Promise<LeaveRequest[]> => {
+        const raw = await rawRequest<unknown>(`/leave${q}`);
+        const list = Array.isArray(raw) ? raw : [];
+        return list.map((it): LeaveRequest => {
+          const lv = (it ?? {}) as Record<string, unknown>;
+          const fromDate = String(lv.from_date ?? lv.start_date ?? '');
+          const toDate = String(lv.to_date ?? lv.end_date ?? fromDate);
+          let days = Number(lv.days ?? 0);
+          if (!days && fromDate && toDate) {
+            const diff = Math.round(
+              (new Date(toDate).getTime() - new Date(fromDate).getTime()) / 86400000,
+            );
+            days = Number.isFinite(diff) && diff >= 0 ? diff + 1 : 1;
+          }
+          return {
+            id: String(lv.id ?? ''),
+            personnel_id: String(lv.personnel_id ?? ''),
+            officer_label: String(lv.officer_label ?? lv.label ?? lv.personnel_id ?? ''),
+            officer_name: String(lv.officer_name ?? lv.name_en ?? ''),
+            station_id: Number(lv.station_id ?? 1),
+            kind: (String(lv.kind ?? 'CL') as LeaveRequest['kind']),
+            from_date: fromDate,
+            to_date: toDate,
+            days: days || 1,
+            state: (String(lv.state ?? 'PENDING') as LeaveRequest['state']),
+            reason: typeof lv.reason === 'string' ? lv.reason : '',
+            preflight: (lv.preflight as ShockwaveReport | null | undefined) ?? null,
+          };
+        });
+      },
       () => (state ? demoLeaves.filter((l) => l.state === state) : demoLeaves),
     );
   },
 
   async getLeaveBalances(personnelId: string): Promise<LeaveBalance[]> {
     return withFallback(
-      () => rawRequest<LeaveBalance[]>(`/leave/balance/${personnelId}`),
+      async (): Promise<LeaveBalance[]> => {
+        const raw = await rawRequest<unknown>(`/leave/balance/${personnelId}`);
+        const list = Array.isArray(raw)
+          ? raw
+          : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).balances)
+            ? ((raw as Record<string, unknown>).balances as Record<string, unknown>[])
+            : [];
+        return list.map((b): LeaveBalance => {
+          const item = (b ?? {}) as Record<string, unknown>;
+          const credit = Number(item.credit ?? 0);
+          const used = Number(item.used ?? 0);
+          const remaining =
+            item.remaining !== undefined ? Number(item.remaining) : Math.max(0, credit - used);
+          return {
+            kind: (String(item.kind ?? 'CL') as LeaveBalance['kind']),
+            credit: Number.isFinite(credit) ? credit : 0,
+            used: Number.isFinite(used) ? used : 0,
+            remaining: Number.isFinite(remaining) ? remaining : 0,
+          };
+        });
+      },
       () => DEMO_LEAVE_BALANCES,
     );
   },
@@ -1085,16 +1193,19 @@ export const api = {
             reason: payload.reason,
           }),
         });
+        const diff = Math.round(
+          (new Date(payload.to_date).getTime() - new Date(payload.from_date).getTime()) / 86400000,
+        );
         return {
           id: String(res.id),
           personnel_id: res.personnel_id,
           officer_label: payload.personnel_id,
-          officer_name: payload.personnel_id,
+          officer_name: '',
           station_id: 1,
           kind: payload.kind,
           from_date: payload.from_date,
           to_date: payload.to_date,
-          days: 1,
+          days: Number.isFinite(diff) && diff >= 0 ? diff + 1 : 1,
           state: res.state as LeaveRequest['state'],
           reason: payload.reason,
         };
@@ -1103,8 +1214,8 @@ export const api = {
         const created: LeaveRequest = {
           id: `lv-${Date.now()}`,
           personnel_id: payload.personnel_id,
-          officer_label: 'PC-1823',
-          officer_name: 'Naveen Poojary',
+          officer_label: 'PC-1074',
+          officer_name: 'Personnel',
           station_id: 1,
           kind: payload.kind,
           from_date: payload.from_date,
@@ -1127,19 +1238,27 @@ export const api = {
         latency_ms: 4.2,
         horizon_h: 72,
         cliffs: [],
-        suggestions: ['No critical cliffs detected in 72h horizon.'],
+        suggestions: ['No critical shortages detected in 72h window.'],
       },
     );
   },
 
-  async decideLeave(leaveId: string, action: 'approve' | 'reject'): Promise<LeaveRequest> {
+  async decideLeave(leaveId: string, action: 'approve' | 'reject'): Promise<{ ok: boolean; id: string; state: LeaveRequest['state'] }> {
     return withFallback(
-      () => rawRequest<LeaveRequest>(`/leave/${leaveId}/${action}`, { method: 'POST' }),
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>>(`/leave/${leaveId}/${action}`, {
+          method: 'POST',
+        });
+        return {
+          ok: Boolean(raw.ok ?? true),
+          id: String(raw.id ?? leaveId),
+          state: (String(raw.state ?? (action === 'approve' ? 'APPROVED' : 'REJECTED')) as LeaveRequest['state']),
+        };
+      },
       () => {
-        demoLeaves = demoLeaves.map((l) =>
-          l.id === leaveId ? { ...l, state: action === 'approve' ? 'APPROVED' : 'REJECTED' } : l,
-        );
-        return demoLeaves.find((l) => l.id === leaveId)!;
+        const nextState = action === 'approve' ? 'APPROVED' : 'REJECTED';
+        demoLeaves = demoLeaves.map((l) => (l.id === leaveId ? { ...l, state: nextState } : l));
+        return { ok: true, id: leaveId, state: nextState };
       },
     );
   },
