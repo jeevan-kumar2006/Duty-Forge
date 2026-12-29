@@ -286,7 +286,14 @@ async def deliver(db):
     events = select(IncidentEvent, Incident).join(Incident).where(
         IncidentEvent.delivered.is_(False)).order_by(IncidentEvent.at).limit(100)
     for event, row in await db.execute(events):
-        await emit_event("incident.changed", payload(row, event), station_id=row.station_id, db=db)
+        await emit_event(
+            "incident.changed",
+            payload(row, event),
+            station_id=row.station_id,
+            target_personnel_id=row.responder_id,
+            event_uid=f"inc:{event.id}",
+            db=db,
+        )
         event.delivered = True
     await db.commit()
 

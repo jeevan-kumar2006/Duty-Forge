@@ -1,7 +1,7 @@
 """Reports R1-R8, Notifications, Broadcasts, Audit log + chain verify, and SSE /stream."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional, Set
 
@@ -25,9 +25,10 @@ from ...core.rbac import (
 )
 from ...core.sse import VALID_TOPICS, emit_event, sse_hub
 from ...models.auth import AuditLog
-from ...models.dynamic import Broadcast, Notification, ReportJob
+from ...models.dynamic import Broadcast, Notification, ReportJob, SmsOutbox
 from ...schemas.roster import BroadcastCreate
 from ...services.reports import REPORT_CATALOG, generate_report
+from ...services.sms_service import dispatch_queued_sms
 
 router = APIRouter(tags=["reports_notify_audit"])
 
@@ -61,6 +62,8 @@ async def create_report(
     fmt: str = Query(default="csv"),
     station_id: Optional[int] = Query(default=None),
     period_key: Optional[str] = Query(default=None),
+    from_date: Optional[date] = Query(default=None),
+    to_date: Optional[date] = Query(default=None),
     user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP, Role.DYSP, Role.DCRB, Role.SYSADMIN)),
     db: AsyncSession = Depends(get_db),
 ):
@@ -97,6 +100,8 @@ async def create_report(
             station_id=station_id,
             allowed_stations=sorted(allowed) if allowed is not None else None,
             period_key=period_key,
+            from_date=from_date,
+            to_date=to_date,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -177,9 +182,14 @@ async def list_notifications(
     )
     if allowed is not None:
         query = query.where(Notification.station_id.is_(None) | Notification.station_id.in_(allowed))
-    rows = await db.scalars(query.order_by(Notification.id.desc()).limit(100))
+    rows = list((await db.scalars(query.order_by(Notification.id.desc()).limit(100))).all())
+    now = datetime.now(timezone.utc)
+    marked_delivered = False
     out = []
     for n in rows:
+        if n.delivered_at is None:
+            n.delivered_at = now
+            marked_delivered = True
         out.append(
             {
                 "id": n.id,
@@ -187,9 +197,13 @@ async def list_notifications(
                 "station_id": n.station_id,
                 "payload": n.payload,
                 "created_at": n.created_at.isoformat() if n.created_at else None,
+                "delivered_at": n.delivered_at.isoformat() if n.delivered_at else None,
                 "read_at": n.read_at.isoformat() if n.read_at else None,
+                "acknowledged_at": n.acknowledged_at.isoformat() if n.acknowledged_at else None,
             }
         )
+    if marked_delivered:
+        await db.commit()
     return out
 
 
@@ -207,9 +221,78 @@ async def mark_notification_read(
             or (n.to_role and n.to_role != user.role)
             or (allowed is not None and n.station_id is not None and n.station_id not in allowed)):
         raise HTTPException(404, "Notification not found")
-    n.read_at = n.read_at or datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    n.delivered_at = n.delivered_at or now
+    n.read_at = n.read_at or now
     await db.commit()
-    return {"ok": True, "id": n.id}
+    return {"ok": True, "id": n.id, "read_at": n.read_at.isoformat()}
+
+
+@router.post("/notifications/{notif_id}/acknowledge")
+async def acknowledge_notification(
+    notif_id: int,
+    user: UserPrincipal = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    n = await db.get(Notification, notif_id)
+    if n is None:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    allowed = allowed_station_ids(user)
+    if ((n.to_personnel and n.to_personnel != user.personnel_id)
+            or (n.to_role and n.to_role != user.role)
+            or (allowed is not None and n.station_id is not None and n.station_id not in allowed)):
+        raise HTTPException(404, "Notification not found")
+    now = datetime.now(timezone.utc)
+    n.delivered_at = n.delivered_at or now
+    n.read_at = n.read_at or now
+    n.acknowledged_at = n.acknowledged_at or now
+    await db.commit()
+    return {
+        "ok": True,
+        "id": n.id,
+        "delivered_at": n.delivered_at.isoformat(),
+        "read_at": n.read_at.isoformat(),
+        "acknowledged_at": n.acknowledged_at.isoformat(),
+    }
+
+
+@router.get("/sms/logs")
+async def list_sms_logs(
+    limit: int = Query(default=100, ge=1, le=500),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP, Role.DYSP, Role.DCRB, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    allowed = allowed_station_ids(user)
+    q = select(SmsOutbox).order_by(SmsOutbox.id.desc()).limit(limit)
+    if allowed is not None:
+        q = q.where(SmsOutbox.station_id.in_(allowed))
+    rows = (await db.execute(q)).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "idempotency_key": r.idempotency_key,
+            "personnel_id": r.personnel_id,
+            "station_id": r.station_id,
+            "phone_masked": f"***{r.phone_e164[-4:]}" if r.phone_e164 and len(r.phone_e164) >= 4 else "***",
+            "lang": r.lang,
+            "template_code": r.template_code,
+            "status": r.status,
+            "provider": r.provider,
+            "attempts": r.attempts,
+            "last_error": r.last_error,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "sent_at": r.sent_at.isoformat() if r.sent_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/sms/dispatch")
+async def trigger_sms_dispatch(
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.SP, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    return await dispatch_queued_sms(db)
 
 
 @router.get("/broadcasts")
@@ -316,14 +399,20 @@ async def stream_events(
     if topics:
         parsed = {t.strip() for t in topics.split(",") if t.strip()}
         topic_set = parsed & VALID_TOPICS if parsed else None
-    if user.role not in ("SP", "DYSP", "SHO"):
+    if user.role not in ("SP", "DYSP", "SHO", "ACTING_PSI", "PERSONNEL"):
         topic_set = (VALID_TOPICS if topic_set is None else topic_set) - {"incident.changed"}
     station_set = allowed_station_ids(user)
     replay_cursor = since_id
     if replay_cursor is None and last_event_id and last_event_id.isdigit():
         replay_cursor = int(last_event_id)
     return StreamingResponse(
-        sse_hub.stream(topics=topic_set, station_ids=station_set, since_id=replay_cursor),
+        sse_hub.stream(
+            topics=topic_set,
+            station_ids=station_set,
+            since_id=replay_cursor,
+            role=user.role,
+            personnel_id=user.personnel_id,
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

@@ -341,15 +341,17 @@ async def override_assignment(
         cand = off_map.get(body.added_personnel)
         if cand is None:
             raise HTTPException(status_code=404, detail="Candidate officer not found in station")
-        # Build existing assignments for candidate during roster window
+        # Build existing effective assignments (only PUBLISHED rosters or current editable roster)
         existing_rows = (
             await db.execute(
                 select(Assignment, RosterSlot)
                 .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+                .join(Roster, Roster.id == RosterSlot.roster_id)
                 .where(
                     Assignment.personnel_id == cand.id,
                     Assignment.voided.is_(False),
                     Assignment.slot_id != slot.id,
+                    (Roster.state == "PUBLISHED") | (Roster.id == roster.id),
                 )
             )
         ).all()
@@ -484,6 +486,21 @@ async def override_assignment(
             at=datetime.now(timezone.utc),
         )
     )
+    approval_invalidated = False
+    if roster.state == "APPROVED":
+        roster.state = "PROPOSED"
+        approval_invalidated = True
+        db.add(
+            Approval(
+                roster_id=roster.id,
+                from_state="APPROVED",
+                to_state="PROPOSED",
+                actor=user.user_id,
+                acting_for=user.acting_for,
+                at=datetime.now(timezone.utc),
+                note=f"Approval invalidated by material assignment edit [{body.reason_code}]",
+            )
+        )
     if body.added_personnel:
         db.add(
             Notification(
@@ -491,6 +508,15 @@ async def override_assignment(
                 station_id=roster.station_id,
                 kind="DUTY_CHANGED",
                 payload={"roster_id": roster.id, "slot_key": slot.slot_key, "action": body.action},
+            )
+        )
+    if body.removed_personnel and body.removed_personnel != body.added_personnel:
+        db.add(
+            Notification(
+                to_personnel=body.removed_personnel,
+                station_id=roster.station_id,
+                kind="DUTY_CHANGED",
+                payload={"roster_id": roster.id, "slot_key": slot.slot_key, "action": "REMOVED"},
             )
         )
     await append_audit(
@@ -504,6 +530,8 @@ async def override_assignment(
         station_id=roster.station_id,
         after={
             "version": roster.version,
+            "state": roster.state,
+            "approval_invalidated": approval_invalidated,
             "slot_id": slot.id,
             "removed": body.removed_personnel,
             "added": body.added_personnel,
@@ -515,11 +543,26 @@ async def override_assignment(
     await db.commit()
     await emit_event(
         "assignment.changed",
-        {"roster_id": roster.id, "slot_id": slot.id, "version": roster.version},
+        {"roster_id": roster.id, "slot_id": slot.id, "version": roster.version, "state": roster.state},
         station_id=roster.station_id,
         db=db,
     )
-    return {"ok": True, "roster_id": roster.id, "version": roster.version, "override_id": ov.id, "gates_violated": gates_violated}
+    if approval_invalidated:
+        await emit_event(
+            "approval.pending",
+            {"roster_id": roster.id, "station_id": roster.station_id, "reason": "approval_invalidated"},
+            station_id=roster.station_id,
+            db=db,
+        )
+    return {
+        "ok": True,
+        "roster_id": roster.id,
+        "state": roster.state,
+        "approval_invalidated": approval_invalidated,
+        "version": roster.version,
+        "override_id": ov.id,
+        "gates_violated": gates_violated,
+    }
 
 
 @router.get("/slots/{slot_id}/candidates")
@@ -542,13 +585,17 @@ async def get_slot_candidates(
     p_map = {p.id: p for p in (await db.execute(select(Personnel).where(Personnel.station_id == roster.station_id))).scalars().all()}
     off_map = {o.id: o for o in snap.officers}
 
-    # Check actual DB assignments overlapping this slot (in any non-voided slot other than this slot)
+    # Check actual effective DB assignments overlapping this slot (only PUBLISHED rosters or this roster)
     busy_pids = set(
         (
             await db.execute(
-                select(Assignment.personnel_id).where(
+                select(Assignment.personnel_id)
+                .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+                .join(Roster, Roster.id == RosterSlot.roster_id)
+                .where(
                     Assignment.voided.is_(False),
                     Assignment.slot_id != slot.id,
+                    (Roster.state == "PUBLISHED") | (Roster.id == roster.id),
                     Assignment.during_start < slot.during_end,
                     Assignment.during_end > slot.during_start,
                 )
@@ -645,8 +692,9 @@ async def _transition_roster(
     prev_state = roster.state
     now = datetime.now(timezone.utc)
     superseded_ids: List[int] = []
+    partially_superseded_ids: List[int] = []
     if target_state == "PUBLISHED":
-        # Supersede any prior PUBLISHED roster covering the same station and overlapping window
+        # Handle prior PUBLISHED rosters overlapping this station/window without wiping unaffected duties
         prior_published = (
             await db.execute(
                 select(Roster).where(
@@ -658,21 +706,86 @@ async def _transition_roster(
                 )
             )
         ).scalars().all()
+        from ...services.availability import ist_day_bounds_utc
+
+        win_start_utc, _ = ist_day_bounds_utc(roster.start_date)
+        _, win_end_utc = ist_day_bounds_utc(roster.end_date)
+
         for prev_r in prior_published:
-            prev_r.state = "SUPERSEDED"
-            superseded_ids.append(prev_r.id)
+            fully_covered = roster.start_date <= prev_r.start_date and roster.end_date >= prev_r.end_date
+            if fully_covered:
+                prev_r.state = "SUPERSEDED"
+                superseded_ids.append(prev_r.id)
+                db.add(
+                    Approval(
+                        roster_id=prev_r.id,
+                        from_state="PUBLISHED",
+                        to_state="SUPERSEDED",
+                        actor=user.user_id,
+                        acting_for=user.acting_for,
+                        at=now,
+                        note=f"Superseded by roster #{roster.id} v{roster.version}",
+                    )
+                )
+            else:
+                # Partial overlap (e.g., daily roster published inside a weekly/monthly roster):
+                # void ONLY assignments whose shift starts inside the new roster's date window.
+                prev_asns = (
+                    await db.execute(
+                        select(Assignment)
+                        .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+                        .where(
+                            RosterSlot.roster_id == prev_r.id,
+                            Assignment.voided.is_(False),
+                            Assignment.during_start >= win_start_utc,
+                            Assignment.during_start < win_end_utc,
+                        )
+                    )
+                ).scalars().all()
+                for pa in prev_asns:
+                    pa.voided = True
+                    pa.duty_status = "VOIDED"
+                partially_superseded_ids.append(prev_r.id)
+                db.add(
+                    RosterVersion(
+                        roster_id=prev_r.id,
+                        version=int(prev_r.version),
+                        snapshot_json={
+                            "action": "PARTIAL_SUPERSEDE",
+                            "by_roster_id": roster.id,
+                            "window": [roster.start_date.isoformat(), roster.end_date.isoformat()],
+                            "voided_assignments": len(prev_asns),
+                        },
+                        actor=user.user_id,
+                        acting_for=user.acting_for,
+                        note=f"Dates {roster.start_date}..{roster.end_date} superseded by roster #{roster.id}; unaffected duties preserved.",
+                        at=now,
+                    )
+                )
+        roster.published_at = now
+        # Notify all officers assigned on the newly published roster
+        pub_asns = (
+            await db.execute(
+                select(Assignment.personnel_id)
+                .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+                .where(RosterSlot.roster_id == roster.id, Assignment.voided.is_(False))
+            )
+        ).scalars().all()
+        for pid in set(pub_asns):
             db.add(
-                Approval(
-                    roster_id=prev_r.id,
-                    from_state="PUBLISHED",
-                    to_state="SUPERSEDED",
-                    actor=user.user_id,
-                    acting_for=user.acting_for,
-                    at=now,
-                    note=f"Superseded by roster #{roster.id} v{roster.version}",
+                Notification(
+                    to_personnel=pid,
+                    station_id=roster.station_id,
+                    kind="ROSTER_PUBLISHED",
+                    payload={
+                        "roster_id": roster.id,
+                        "period": roster.period,
+                        "start_date": roster.start_date.isoformat(),
+                        "end_date": roster.end_date.isoformat(),
+                    },
+                    created_at=now,
                 )
             )
-        roster.published_at = now
 
     roster.state = target_state
     roster.version = int(roster.version) + 1
@@ -723,6 +836,7 @@ async def _transition_roster(
         "state": target_state,
         "version": roster.version,
         "superseded_ids": superseded_ids,
+        "partially_superseded_ids": partially_superseded_ids,
     }
 
 
@@ -909,20 +1023,131 @@ async def get_roster_history(
     }
 
 
-@router.post("/rosters/{roster_id}/assignments/{assignment_id}/complete")
-async def complete_roster_assignment(
+@router.post("/rosters/{roster_id}/assignments/{assignment_id}/start")
+async def start_roster_assignment(
     roster_id: int,
     assignment_id: int,
-    user: UserPrincipal = Depends(require_roles(Role.SW, Role.SHO, Role.ACTING_PSI, Role.SP)),
+    user: UserPrincipal = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Idempotently record completed duty workload into StrainLedger (safe to retry)."""
+    """Mark a published duty assignment as STARTED and capture actual_start."""
+    roster = await db.get(Roster, roster_id)
+    if roster is None:
+        raise HTTPException(status_code=404, detail="Roster not found")
+    asn = await db.get(Assignment, assignment_id)
+    if asn is None or asn.voided:
+        raise HTTPException(status_code=404, detail="Active assignment not found")
+    if user.role == Role.PERSONNEL.value:
+        if user.personnel_id != asn.personnel_id:
+            raise HTTPException(status_code=403, detail="Cannot start another officer's duty")
+    else:
+        assert_station_scope(user, roster.station_id)
+    if roster.state != "PUBLISHED":
+        raise HTTPException(status_code=409, detail="Only PUBLISHED roster duties can be started")
+
+    now = datetime.now(timezone.utc)
+    if asn.actual_start is None:
+        asn.actual_start = now
+    if asn.acknowledged_at is None:
+        asn.acknowledged_at = now
+    asn.duty_status = "STARTED"
+    await append_audit(
+        db,
+        action="DUTY_START",
+        entity="assignment",
+        entity_id=str(assignment_id),
+        actor=user.user_id,
+        actor_role=user.role,
+        station_id=roster.station_id,
+        after={"duty_status": asn.duty_status, "actual_start": asn.actual_start.isoformat()},
+        ip=user.ip,
+    )
+    await db.commit()
+    await emit_event(
+        "assignment.changed",
+        {"roster_id": roster.id, "assignment_id": asn.id, "duty_status": asn.duty_status},
+        station_id=roster.station_id,
+        db=db,
+    )
+    return {"ok": True, "assignment_id": asn.id, "duty_status": asn.duty_status, "actual_start": asn.actual_start.isoformat()}
+
+
+@router.post("/rosters/{roster_id}/assignments/{assignment_id}/extend")
+async def extend_roster_assignment(
+    roster_id: int,
+    assignment_id: int,
+    body: Dict[str, Any],
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SW, Role.SP)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Extend a published duty by N minutes with mandatory reason (actual hours separated from scheduled)."""
     roster = await db.get(Roster, roster_id)
     if roster is None:
         raise HTTPException(status_code=404, detail="Roster not found")
     assert_station_scope(user, roster.station_id)
+    asn = await db.get(Assignment, assignment_id)
+    if asn is None or asn.voided:
+        raise HTTPException(status_code=404, detail="Active assignment not found")
+    extra_min = int(body.get("extra_minutes", 0))
+    reason = str(body.get("reason", "")).strip()
+    if extra_min <= 0 or extra_min > 720:
+        raise HTTPException(status_code=400, detail="extra_minutes must be between 1 and 720")
+    if len(reason) < 5:
+        raise HTTPException(status_code=400, detail="Extension reason must be at least 5 characters")
+
+    asn.extended_minutes = int(asn.extended_minutes or 0) + extra_min
+    asn.extension_reason = reason
+    if asn.duty_status != "COMPLETED":
+        asn.duty_status = "EXTENDED"
+    db.add(
+        Notification(
+            to_personnel=asn.personnel_id,
+            station_id=roster.station_id,
+            kind="DUTY_CHANGED",
+            payload={"assignment_id": asn.id, "action": "EXTENDED", "extra_minutes": extra_min, "reason": reason},
+        )
+    )
+    await append_audit(
+        db,
+        action="DUTY_EXTEND",
+        entity="assignment",
+        entity_id=str(assignment_id),
+        actor=user.user_id,
+        actor_role=user.role,
+        acting_for=user.acting_for,
+        station_id=roster.station_id,
+        after={"extended_minutes": asn.extended_minutes, "reason": reason},
+        reason=reason,
+        ip=user.ip,
+    )
+    await db.commit()
+    await emit_event(
+        "assignment.changed",
+        {"roster_id": roster.id, "assignment_id": asn.id, "duty_status": asn.duty_status, "extended_minutes": asn.extended_minutes},
+        station_id=roster.station_id,
+        db=db,
+    )
+    return {"ok": True, "assignment_id": asn.id, "duty_status": asn.duty_status, "extended_minutes": asn.extended_minutes}
+
+
+@router.post("/rosters/{roster_id}/assignments/{assignment_id}/complete")
+async def complete_roster_assignment(
+    roster_id: int,
+    assignment_id: int,
+    body: Optional[Dict[str, Any]] = None,
+    user: UserPrincipal = Depends(require_roles(Role.SW, Role.SHO, Role.ACTING_PSI, Role.SP)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Idempotently record completed duty workload (using actual hours when provided) into StrainLedger."""
+    roster = await db.get(Roster, roster_id)
+    if roster is None:
+        raise HTTPException(status_code=404, detail="Roster not found")
+    assert_station_scope(user, roster.station_id)
+    actual_hours_val = None
+    if body and body.get("actual_hours") is not None:
+        actual_hours_val = float(body["actual_hours"])
     try:
-        res = await complete_assignment_workload(db, assignment_id)
+        res = await complete_assignment_workload(db, assignment_id, actual_hours=actual_hours_val)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if res["recorded"]:
@@ -939,6 +1164,12 @@ async def complete_roster_assignment(
             ip=user.ip,
         )
     await db.commit()
+    await emit_event(
+        "assignment.changed",
+        {"roster_id": roster.id, "assignment_id": assignment_id, "duty_status": "COMPLETED"},
+        station_id=roster.station_id,
+        db=db,
+    )
     return {"ok": True, **res}
 
 

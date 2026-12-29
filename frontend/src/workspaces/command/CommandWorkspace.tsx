@@ -124,7 +124,17 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
   }, [stationId]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
+    let debounce: number | undefined;
+    const onRefresh = () => {
+      if (debounce) window.clearTimeout(debounce);
+      debounce = window.setTimeout(() => void loadAll(), 220);
+    };
+    window.addEventListener('df:refresh', onRefresh);
+    return () => {
+      if (debounce) window.clearTimeout(debounce);
+      window.removeEventListener('df:refresh', onRefresh);
+    };
   }, [loadAll]);
 
   useEffect(() => {

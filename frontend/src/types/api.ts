@@ -547,14 +547,25 @@ export interface ShortageRow {
   dominant_cause: string;
 }
 
+export interface HarvestDrawnOfficer {
+  personnel_id: string;
+  label: string;
+  name_en?: string;
+  rank: Rank;
+  su_28d: number;
+  reason?: string;
+}
+
 export interface HarvestStationResult {
   station_id: number;
   station_name: string;
   actual: number;
+  free_before?: number;
   skeleton_required: number;
+  floor_reserved?: number;
   skeleton_locked: boolean;
   surplus_before: number;
-  drawn: { personnel_id: string; label: string; rank: Rank; su_28d: number }[];
+  drawn: HarvestDrawnOfficer[];
   post_harvest_slack: number;
 }
 
@@ -568,6 +579,28 @@ export interface HarvestPlan {
   unmet: { rank: string; count: number; reason: string }[];
   stations: HarvestStationResult[];
   all_skeletons_locked: boolean;
+}
+
+export interface SpecialDeploymentEvent {
+  id: number;
+  name: string;
+  during_start: string;
+  during_end: string;
+  location: string;
+  transit_hours: number;
+  quota: Record<string, number>;
+  created_by?: string | null;
+  created_at?: string | null;
+  committed: boolean;
+  draws_count: number;
+  drawn_officers: {
+    personnel_id: string;
+    station_id: number;
+    label: string;
+    name_en?: string;
+    rank: Rank;
+    su_28d: number;
+  }[];
 }
 
 export interface ForensicBurdenPoint {

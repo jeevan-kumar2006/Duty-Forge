@@ -80,7 +80,7 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [user, workspace, stationId, boardDate]);
 
-  const sseStatus = useSSE(Boolean(user), () => {
+  const { status: sseStatus, lastSyncedAt } = useSSE(Boolean(user), () => {
     window.dispatchEvent(new Event('df:refresh'));
     api.getNotifications().then(setNotifications);
     if (workspace === 'board') {
@@ -88,10 +88,14 @@ const AuthenticatedApp: React.FC = () => {
     }
   });
 
+  // Polling fallback ONLY when SSE is offline
   useEffect(() => {
-    if (!user || sseStatus === 'connected') return;
+    if (!user || sseStatus !== 'offline') return;
     const timer = window.setInterval(() => {
-      if (!document.hidden) api.getNotifications().then(setNotifications);
+      if (!document.hidden) {
+        api.getNotifications().then(setNotifications);
+        window.dispatchEvent(new Event('df:refresh'));
+      }
     }, 30000);
     return () => clearInterval(timer);
   }, [user, sseStatus]);
@@ -128,6 +132,8 @@ const AuthenticatedApp: React.FC = () => {
         onStationChange={setStationId}
         notifications={notifications}
         onMarkRead={handleMarkRead}
+        syncStatus={sseStatus}
+        lastSyncedAt={lastSyncedAt}
       >
         <Suspense fallback={<WorkspaceFallback />}>
           {activeWorkspace === 'station' && <StationWorkspace stationId={stationId} />}

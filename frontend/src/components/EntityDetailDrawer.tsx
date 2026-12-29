@@ -648,7 +648,7 @@ const StationDetailBody: React.FC<{
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <div className="font-mono text-[11px] text-slate-600">
-                    ID: {overview.latest_roster.id.slice(0, 12)} · v{overview.latest_roster.version}
+                    ID: {String(overview.latest_roster.id).slice(0, 12)} · v{overview.latest_roster.version}
                   </div>
                 </div>
                 <Badge

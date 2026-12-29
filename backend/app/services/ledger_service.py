@@ -76,8 +76,10 @@ async def record_workload_completion(
 async def complete_assignment_workload(
     db: AsyncSession,
     assignment_id: int,
+    *,
+    actual_hours: float | None = None,
 ) -> Dict[str, Any]:
-    """Idempotently credit a published, non-voided assignment to the officer's workload ledger."""
+    """Idempotently credit a published, non-voided assignment to the officer's workload ledger, separating scheduled vs actual hours."""
     row = (
         await db.execute(
             select(Assignment, RosterSlot, Roster, DutyTemplate)
@@ -103,9 +105,24 @@ async def complete_assignment_workload(
     if roster.state != "PUBLISHED":
         raise ValueError(f"Assignment {assignment_id} belongs to non-published roster ({roster.state})")
 
+    now = datetime.now(timezone.utc)
+    sched_hours = max(1.0, (asn.during_end - asn.during_start).total_seconds() / 3600.0)
+    ext_hours = float(asn.extended_minutes or 0) / 60.0
+    resolved_actual_hours = (
+        round(max(0.25, actual_hours), 2)
+        if actual_hours is not None
+        else round(sched_hours + ext_hours, 2)
+    )
+    if asn.actual_start is None:
+        asn.actual_start = asn.during_start
+    asn.actual_end = now
+    asn.actual_hours = Decimal(str(resolved_actual_hours))
+    asn.duty_status = "COMPLETED"
+
     base_su = float(tpl.strain_su or 1.0)
-    eff_su = round(base_su * (1.25 if tpl.is_night else 1.0), 2)
-    return await record_workload_completion(
+    hour_ratio = max(0.5, min(2.5, resolved_actual_hours / sched_hours))
+    eff_su = round(base_su * (1.25 if tpl.is_night else 1.0) * hour_ratio, 2)
+    res = await record_workload_completion(
         db,
         personnel_id=asn.personnel_id,
         on_date=asn.during_start.date(),
@@ -114,3 +131,9 @@ async def complete_assignment_workload(
         su=eff_su,
         is_night=bool(tpl.is_night),
     )
+    return {
+        **res,
+        "scheduled_hours": round(sched_hours, 2),
+        "actual_hours": resolved_actual_hours,
+        "duty_status": asn.duty_status,
+    }

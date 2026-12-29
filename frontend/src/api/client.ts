@@ -19,6 +19,7 @@ import type {
   DistrictStationSummary,
   ShortageRow,
   HarvestPlan,
+  SpecialDeploymentEvent,
   ForensicBurdenPoint,
   ReasonCluster,
   ForensicFlag,
@@ -537,6 +538,81 @@ function normalizeCandidates(raw: unknown): CandidateOption[] {
   });
 }
 
+function normalizeHarvestResponse(
+  raw: Record<string, unknown>,
+  meta: {
+    name: string;
+    during_start: string;
+    during_end: string;
+    transit_hours: number;
+    quota: Record<string, number>;
+  },
+): HarvestPlan {
+  const draws = Array.isArray(raw.draws) ? (raw.draws as Record<string, unknown>[]) : [];
+  const slack = Array.isArray(raw.station_slack)
+    ? (raw.station_slack as Record<string, unknown>[])
+    : [];
+  const unmetMap = (raw.unmet && typeof raw.unmet === 'object' ? raw.unmet : {}) as Record<string, number>;
+  const unmetReasons = (
+    raw.unmet_reasons && typeof raw.unmet_reasons === 'object' ? raw.unmet_reasons : {}
+  ) as Record<string, string>;
+
+  const drawnTotal: Record<string, number> = {};
+  const drawsByStation = new Map<number, HarvestPlan['stations'][number]['drawn']>();
+  for (const d of draws) {
+    const rank = (String(d.rank ?? 'PC') as Rank);
+    const sid = Number(d.station_id ?? 0);
+    drawnTotal[rank] = (drawnTotal[rank] ?? 0) + 1;
+    const pid = String(d.officer_id ?? d.personnel_id ?? '');
+    const list = drawsByStation.get(sid) ?? [];
+    list.push({
+      personnel_id: pid,
+      label: String(d.label ?? pid),
+      name_en: typeof d.name_en === 'string' ? d.name_en : undefined,
+      rank,
+      su_28d: Number(d.su_28d ?? 0),
+      reason: typeof d.reason === 'string' ? d.reason : undefined,
+    });
+    drawsByStation.set(sid, list);
+  }
+
+  const stations: HarvestPlan['stations'] = slack.map((ss) => {
+    const sid = Number(ss.station_id ?? 0);
+    return {
+      station_id: sid,
+      station_name: String(ss.station_name ?? `Station #${sid}`),
+      actual: Number(ss.actual ?? 0),
+      free_before: Number(ss.free_before ?? 0),
+      skeleton_required: Number(ss.skeleton_required ?? 0),
+      floor_reserved: Number(ss.floor_reserved ?? 0),
+      skeleton_locked: Boolean(ss.skeleton_ok ?? true),
+      surplus_before: Number(ss.surplus_before ?? 0),
+      drawn: drawsByStation.get(sid) ?? [],
+      post_harvest_slack: Number(ss.surplus_after ?? 0),
+    };
+  });
+
+  const unmet = Object.entries(unmetMap)
+    .filter(([, count]) => Number(count) > 0)
+    .map(([rank, count]) => ({
+      rank,
+      count: Number(count),
+      reason: unmetReasons[rank] ?? 'Insufficient surplus above Survival Skeleton',
+    }));
+
+  return {
+    event_name: meta.name,
+    window: `${meta.during_start.slice(0, 16).replace('T', ' ')} → ${meta.during_end.slice(0, 16).replace('T', ' ')}`,
+    transit_h: meta.transit_hours,
+    latency_ms: Number(raw.elapsed_ms ?? raw.latency_ms ?? 0),
+    quota: meta.quota,
+    drawn_total: drawnTotal,
+    unmet,
+    stations,
+    all_skeletons_locked: stations.every((s) => s.skeleton_locked),
+  };
+}
+
 const BASE = '/api/v1';
 
 export class ApiError extends Error {
@@ -939,7 +1015,15 @@ export const api = {
 
   async getStationOverview(stationId: number): Promise<StationOverview> {
     return withFallback(
-      () => rawRequest<StationOverview>(`/dashboard/station/${stationId}`),
+      async () => {
+        const raw = await rawRequest<StationOverview>(`/dashboard/station/${stationId}`);
+        return {
+          ...raw,
+          latest_roster: raw.latest_roster
+            ? { ...raw.latest_roster, id: String(raw.latest_roster.id) }
+            : null,
+        };
+      },
       () => {
         const st = demoStations.find((s) => s.id === stationId) || demoStations[0];
         const summary = DEMO_DISTRICT_SUMMARY.find((d) => d.station_id === stationId);
@@ -1824,20 +1908,90 @@ export const api = {
   },
 
   async simulateHarvest(payload: {
-    event_name: string;
-    window: string;
-    transit_h: number;
+    name: string;
+    during_start: string;
+    during_end: string;
+    transit_hours: number;
     quota: Record<string, number>;
+    station_ids?: number[];
   }): Promise<HarvestPlan> {
     return withFallback(
-      () => rawRequest<HarvestPlan>('/simulate/harvest', { method: 'POST', body: JSON.stringify(payload) }),
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>>('/simulate/harvest', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        return normalizeHarvestResponse(raw, payload);
+      },
       () => ({
         ...DEMO_HARVEST_PLAN,
-        event_name: payload.event_name || DEMO_HARVEST_PLAN.event_name,
-        window: payload.window || DEMO_HARVEST_PLAN.window,
-        transit_h: payload.transit_h,
+        event_name: payload.name || DEMO_HARVEST_PLAN.event_name,
+        window: `${payload.during_start.slice(0, 16).replace('T', ' ')} → ${payload.during_end.slice(0, 16).replace('T', ' ')}`,
+        transit_h: payload.transit_hours,
         quota: payload.quota,
       }),
+    );
+  },
+
+  async listSpecialDeployments(): Promise<SpecialDeploymentEvent[]> {
+    return withFallback(
+      () => rawRequest<SpecialDeploymentEvent[]>('/bandobast'),
+      () => [],
+    );
+  },
+
+  async createSpecialDeployment(payload: {
+    name: string;
+    location: string;
+    during_start: string;
+    during_end: string;
+    transit_hours: number;
+    quota: Record<string, number>;
+  }): Promise<{ id: number; name: string }> {
+    return withFallback(
+      () =>
+        rawRequest<{ id: number; name: string }>('/bandobast', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => ({ id: Date.now(), name: payload.name }),
+    );
+  },
+
+  async commitSpecialDeployment(
+    eventId: number,
+    fallbackMeta?: { name: string; during_start: string; during_end: string; transit_hours: number; quota: Record<string, number> },
+  ): Promise<HarvestPlan & { event_id: number }> {
+    return withFallback(
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>>(
+          `/bandobast/${eventId}/commit-harvest`,
+          { method: 'POST' },
+        );
+        const norm = normalizeHarvestResponse(raw, {
+          name: fallbackMeta?.name ?? `Deployment #${eventId}`,
+          during_start: fallbackMeta?.during_start ?? new Date().toISOString(),
+          during_end: fallbackMeta?.during_end ?? new Date().toISOString(),
+          transit_hours: fallbackMeta?.transit_hours ?? 2,
+          quota: fallbackMeta?.quota ?? {},
+        });
+        return { ...norm, event_id: Number(raw.event_id ?? eventId) };
+      },
+      () => ({
+        ...DEMO_HARVEST_PLAN,
+        event_id: eventId,
+        event_name: fallbackMeta?.name ?? DEMO_HARVEST_PLAN.event_name,
+      }),
+    );
+  },
+
+  async deleteSpecialDeployment(eventId: number): Promise<{ ok: boolean; id: number }> {
+    return withFallback(
+      () =>
+        rawRequest<{ ok: boolean; id: number }>(`/bandobast/${eventId}`, {
+          method: 'DELETE',
+        }),
+      () => ({ ok: true, id: eventId }),
     );
   },
 

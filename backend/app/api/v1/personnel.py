@@ -135,6 +135,8 @@ async def acknowledge_my_duty(
     asn, _rs, roster = row
     if asn.acknowledged_at is None:
         asn.acknowledged_at = datetime.now(timezone.utc)
+        if asn.duty_status == "SCHEDULED":
+            asn.duty_status = "ACKNOWLEDGED"
         await append_audit(
             db,
             action="DUTY_ACKNOWLEDGE",
@@ -143,14 +145,23 @@ async def acknowledge_my_duty(
             actor=user.user_id,
             actor_role=user.role,
             station_id=roster.station_id,
-            after={"acknowledged_at": asn.acknowledged_at.isoformat(), "roster_id": roster.id},
+            after={"acknowledged_at": asn.acknowledged_at.isoformat(), "duty_status": asn.duty_status, "roster_id": roster.id},
             ip=user.ip,
         )
         await db.commit()
+        from ...core.sse import emit_event
+
+        await emit_event(
+            "assignment.changed",
+            {"roster_id": roster.id, "assignment_id": asn.id, "duty_status": asn.duty_status},
+            station_id=roster.station_id,
+            db=db,
+        )
     return {
         "ok": True,
         "assignment_id": asn.id,
         "roster_id": roster.id,
+        "duty_status": asn.duty_status,
         "acknowledged_at": asn.acknowledged_at.isoformat(),
     }
 
@@ -545,7 +556,12 @@ async def get_ledger(
         await db.execute(
             select(Assignment, RosterSlot)
             .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
-            .where(Assignment.personnel_id == personnel_id, Assignment.voided.is_(False))
+            .join(Roster, Roster.id == RosterSlot.roster_id)
+            .where(
+                Assignment.personnel_id == personnel_id,
+                Assignment.voided.is_(False),
+                Roster.state == "PUBLISHED",
+            )
             .order_by(Assignment.during_start.asc())
             .limit(14)
         )

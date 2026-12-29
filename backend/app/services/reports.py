@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -63,6 +63,8 @@ async def _collect_report_rows(
     code: str,
     station_id: Optional[int] = None,
     allowed_stations: Optional[Sequence[int]] = None,
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
 ) -> Tuple[List[str], List[List[Any]]]:
     st_map = {s.id: s for s in (await db.execute(select(Station))).scalars().all()}
     p_map = {p.id: p for p in (await db.execute(select(Personnel))).scalars().all()}
@@ -72,6 +74,15 @@ async def _collect_report_rows(
         if scope_set is None:
             return True
         return sid in scope_set
+
+    def _in_date_range(d: Optional[date]) -> bool:
+        if d is None:
+            return True
+        if from_date is not None and d < from_date:
+            return False
+        if to_date is not None and d > to_date:
+            return False
+        return True
 
     if code == "R1":
         headers = ["Station", "Rank", "Sanctioned", "Actual", "Vacant"]
@@ -98,6 +109,10 @@ async def _collect_report_rows(
             if not scope_set:
                 return headers, []
             q = q.where(Roster.station_id.in_(scope_set))
+        if from_date is not None:
+            q = q.where(Roster.end_date >= from_date)
+        if to_date is not None:
+            q = q.where(Roster.start_date <= to_date)
         rows = [
             [
                 r.id,
@@ -114,18 +129,21 @@ async def _collect_report_rows(
         return headers, rows
 
     if code == "R3":
-        headers = ["Assignment ID", "Officer", "Rank", "Template", "Start", "End", "Source", "Voided"]
+        headers = ["Assignment ID", "Officer", "Rank", "Template", "Start", "End", "Status", "Actual Hours", "Source"]
         tpl_map = {t.id: t for t in (await db.execute(select(DutyTemplate))).scalars().all()}
         q = (
             select(Assignment, RosterSlot, Roster)
             .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
             .join(Roster, Roster.id == RosterSlot.roster_id)
-            .order_by(Assignment.id.desc())
-            .limit(200)
+            .where(Roster.state == "PUBLISHED", Assignment.voided.is_(False))
+            .order_by(Assignment.during_start.desc())
+            .limit(300)
         )
         rows = []
         for a, rs, r in (await db.execute(q)).all():
             if not _in_scope(r.station_id):
+                continue
+            if a.during_start and not _in_date_range(a.during_start.date()):
                 continue
             p = p_map.get(a.personnel_id)
             tpl = tpl_map.get(rs.template_id)
@@ -137,62 +155,77 @@ async def _collect_report_rows(
                     tpl.code if tpl else rs.template_id,
                     a.during_start.isoformat() if a.during_start else "",
                     a.during_end.isoformat() if a.during_end else "",
+                    a.duty_status or "SCHEDULED",
+                    float(a.actual_hours) if a.actual_hours is not None else "",
                     a.source,
-                    "YES" if a.voided else "NO",
                 ]
             )
         return headers, rows
 
     if code == "R4":
-        headers = ["Leave ID", "Officer", "Station", "Kind", "Start", "End", "State", "Reason"]
+        headers = ["Record Type", "Ref ID", "Officer", "Station", "Kind", "Start", "End", "State", "Notes"]
         rows = []
         for lv in (await db.execute(select(LeaveRequest).order_by(LeaveRequest.id.desc()))).scalars().all():
             p = p_map.get(lv.personnel_id)
             if not p or not _in_scope(p.station_id):
                 continue
+            if from_date is not None and lv.end_date < from_date:
+                continue
+            if to_date is not None and lv.start_date > to_date:
+                continue
             st = st_map.get(p.station_id)
             rows.append(
-                [lv.id, p.label, st.name_en if st else "", lv.kind, lv.start_date.isoformat(), lv.end_date.isoformat(), lv.state, lv.reason or ""]
+                ["LEAVE", lv.id, p.label, st.name_en if st else "", lv.kind, lv.start_date.isoformat(), lv.end_date.isoformat(), lv.state, lv.reason or ""]
             )
-        if not rows:
-            for att in (await db.execute(select(Attendance).limit(100))).scalars().all():
-                p = p_map.get(att.personnel_id)
-                if not p or not _in_scope(p.station_id):
-                    continue
-                st = st_map.get(p.station_id)
-                rows.append(["ATT", p.label, st.name_en if st else "", "ROLLCALL", att.on_date.isoformat(), att.on_date.isoformat(), "PRESENT" if att.present else "ABSENT", att.reported_from or ""])
+        for att in (await db.execute(select(Attendance).order_by(Attendance.on_date.desc()).limit(250))).scalars().all():
+            p = p_map.get(att.personnel_id)
+            if not p or not _in_scope(p.station_id):
+                continue
+            if not _in_date_range(att.on_date):
+                continue
+            st = st_map.get(p.station_id)
+            rows.append(
+                ["ATTENDANCE", f"ATT-{att.on_date.isoformat()}", p.label, st.name_en if st else "", "ROLLCALL", att.on_date.isoformat(), att.on_date.isoformat(), "PRESENT" if att.present else "ABSENT", att.reported_from or ""]
+            )
         return headers, rows
 
     if code == "R5":
         headers = ["Officer", "Station", "Rank", "Date", "SU", "Nights", "Decayed SU"]
         rows = []
-        for sl in (await db.execute(select(StrainLedger).order_by(StrainLedger.on_date.desc()).limit(200))).scalars().all():
+        for sl in (await db.execute(select(StrainLedger).order_by(StrainLedger.on_date.desc()).limit(300))).scalars().all():
             p = p_map.get(sl.personnel_id)
             if not p or not _in_scope(p.station_id):
+                continue
+            if not _in_date_range(sl.on_date):
                 continue
             st = st_map.get(p.station_id)
             rows.append([p.label, st.name_en if st else "", p.rank, sl.on_date.isoformat(), float(sl.su), int(sl.nights), float(sl.decayed)])
         return headers, rows
 
     if code == "R6":
-        headers = ["Officer", "Template", "Repeat Count"]
+        headers = ["Officer", "Station", "Template", "Repeat Count"]
         tpl_map = {t.id: t for t in (await db.execute(select(DutyTemplate))).scalars().all()}
-        counts: Dict[Tuple[str, str], int] = {}
+        counts: Dict[Tuple[str, str, str], int] = {}
         for a, rs, r in (
             await db.execute(
                 select(Assignment, RosterSlot, Roster)
                 .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
                 .join(Roster, Roster.id == RosterSlot.roster_id)
-                .where(Assignment.voided.is_(False))
+                .where(Roster.state == "PUBLISHED", Assignment.voided.is_(False))
             )
         ).all():
             if not _in_scope(r.station_id):
                 continue
+            if a.during_start and not _in_date_range(a.during_start.date()):
+                continue
             p = p_map.get(a.personnel_id)
             tpl = tpl_map.get(rs.template_id)
-            key = (p.label if p else a.personnel_id, tpl.code if tpl else str(rs.template_id))
+            st = st_map.get(r.station_id)
+            key = (p.label if p else a.personnel_id, st.name_en if st else str(r.station_id), tpl.code if tpl else str(rs.template_id))
             counts[key] = counts.get(key, 0) + 1
-        rows = [[k[0], k[1], v] for k, v in sorted(counts.items(), key=lambda x: -x[1])[:100]]
+        repeated = [(k, v) for k, v in counts.items() if v >= 2]
+        selected = repeated if repeated else list(counts.items())
+        rows = [[k[0], k[1], k[2], v] for k, v in sorted(selected, key=lambda x: -x[1])[:100]]
         return headers, rows
 
     if code == "R7":
@@ -203,9 +236,12 @@ async def _collect_report_rows(
                 select(UnfilledSlot, RosterSlot, Roster)
                 .join(RosterSlot, RosterSlot.id == UnfilledSlot.slot_id)
                 .join(Roster, Roster.id == RosterSlot.roster_id)
+                .where(Roster.state != "SUPERSEDED")
             )
         ).all():
             if not _in_scope(r.station_id):
+                continue
+            if rs.during_start and not _in_date_range(rs.during_start.date()):
                 continue
             st = st_map.get(r.station_id)
             rc = us.root_cause or {}
@@ -229,6 +265,8 @@ async def _collect_report_rows(
             q = q.where(Incident.station_id.in_(scope_set))
         rows = []
         for inc in (await db.execute(q)).scalars().all():
+            if inc.created_at and not _in_date_range(inc.created_at.date()):
+                continue
             st = st_map.get(inc.station_id)
             rows.append(
                 [
@@ -253,6 +291,8 @@ async def _collect_report_rows(
         q = q.where(Override.station_id.in_(scope_set))
     rows = []
     for ov in (await db.execute(q)).scalars().all():
+        if ov.at and not _in_date_range(ov.at.date()):
+            continue
         st = st_map.get(ov.station_id) if ov.station_id else None
         rem_p = p_map.get(ov.removed_personnel) if ov.removed_personnel else None
         add_p = p_map.get(ov.added_personnel) if ov.added_personnel else None
@@ -282,6 +322,8 @@ async def generate_report(
     station_id: Optional[int] = None,
     allowed_stations: Optional[Sequence[int]] = None,
     period_key: Optional[str] = None,
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
 ) -> ReportJob:
     """Render report R1-R9 to disk (PDF/HTML or CSV) with SHA-256 footer."""
     code = code.upper()
@@ -293,7 +335,12 @@ async def generate_report(
 
     title_en, title_kn = REPORT_CATALOG[code]
     headers, rows = await _collect_report_rows(
-        db, code, station_id=station_id, allowed_stations=allowed_stations
+        db,
+        code,
+        station_id=station_id,
+        allowed_stations=allowed_stations,
+        from_date=from_date,
+        to_date=to_date,
     )
     generated_at = datetime.now(timezone.utc).isoformat()
 

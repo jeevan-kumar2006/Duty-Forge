@@ -22,7 +22,7 @@ from engine import (
 
 from ...core.audit import append_audit
 from ...core.db import get_db
-from ...core.rbac import Role, UserPrincipal, assert_station_scope, get_current_user, require_roles
+from ...core.rbac import Role, UserPrincipal, allowed_station_ids, assert_station_scope, get_current_user, require_roles
 from ...core.sse import emit_event
 from ...models.dynamic import (
     Assignment,
@@ -234,7 +234,10 @@ async def simulate_harvest(
     user: UserPrincipal = Depends(require_roles(Role.SP, Role.DYSP, Role.DCRB, Role.SYSADMIN)),
     db: AsyncSession = Depends(get_db),
 ):
+    allowed = allowed_station_ids(user)
     q = select(Station)
+    if allowed is not None:
+        q = q.where(Station.id.in_(allowed))
     if body.station_ids:
         q = q.where(Station.id.in_(body.station_ids))
     stations = list((await db.execute(q)).scalars().all())
@@ -251,6 +254,18 @@ async def simulate_harvest(
         transit_hours=body.transit_hours,
     )
     plan = plan_harvest(snaps, event)
+
+    officer_ids = [d.officer_id for d in plan.draws]
+    officer_map: Dict[str, Personnel] = {}
+    if officer_ids:
+        p_rows = (await db.execute(select(Personnel).where(Personnel.id.in_(officer_ids)))).scalars().all()
+        officer_map = {p.id: p for p in p_rows}
+
+    def _officer_label(p: Optional[Personnel], fallback: str, rank: str) -> str:
+        if p is None:
+            return fallback
+        return f"{p.rank}-{p.belt_no}" if p.belt_no else f"{rank}-{p.id[:6]}"
+
     return {
         "ok": plan.ok,
         "elapsed_ms": round(plan.elapsed_ms, 3),
@@ -259,6 +274,8 @@ async def simulate_harvest(
                 "station_id": d.station_id,
                 "station_name": st_names.get(d.station_id, str(d.station_id)),
                 "officer_id": d.officer_id,
+                "label": _officer_label(officer_map.get(d.officer_id), d.officer_id, d.rank),
+                "name_en": officer_map[d.officer_id].name_en if d.officer_id in officer_map else d.officer_id,
                 "rank": d.rank,
                 "su_28d": d.su_28d,
                 "reason": d.reason,
@@ -292,8 +309,22 @@ async def list_bandobast(
     db: AsyncSession = Depends(get_db),
 ):
     rows = (await db.execute(select(BandobastEvent).order_by(BandobastEvent.id.desc()))).scalars().all()
-    return [
-        {
+    if not rows:
+        return []
+    event_ids = [e.id for e in rows]
+    draw_rows = (
+        await db.execute(select(HarvestDrawModel).where(HarvestDrawModel.event_id.in_(event_ids)))
+    ).scalars().all()
+    draws_by_event: Dict[int, List[HarvestDrawModel]] = {}
+    for dr in draw_rows:
+        draws_by_event.setdefault(dr.event_id, []).append(dr)
+    allowed = allowed_station_ids(user)
+    out = []
+    for e in rows:
+        ev_draws = draws_by_event.get(e.id, [])
+        if allowed is not None and ev_draws:
+            ev_draws = [dr for dr in ev_draws if dr.station_id in allowed]
+        out.append({
             "id": e.id,
             "name": e.name,
             "during_start": e.during_start.isoformat(),
@@ -301,9 +332,23 @@ async def list_bandobast(
             "location": e.location,
             "transit_hours": e.transit_hours,
             "quota": e.quota,
-        }
-        for e in rows
-    ]
+            "created_by": e.created_by,
+            "created_at": e.created_at.isoformat() if e.created_at else None,
+            "committed": len(ev_draws) > 0,
+            "draws_count": len(ev_draws),
+            "drawn_officers": [
+                {
+                    "personnel_id": dr.personnel_id,
+                    "station_id": dr.station_id,
+                    "label": dr.explain.get("label", dr.personnel_id) if isinstance(dr.explain, dict) else dr.personnel_id,
+                    "name_en": dr.explain.get("name_en", dr.personnel_id) if isinstance(dr.explain, dict) else dr.personnel_id,
+                    "rank": dr.explain.get("rank", "PC") if isinstance(dr.explain, dict) else "PC",
+                    "su_28d": dr.explain.get("su_28d", 0) if isinstance(dr.explain, dict) else 0,
+                }
+                for dr in ev_draws
+            ],
+        })
+    return out
 
 
 @router.post("/bandobast", status_code=201)
@@ -325,6 +370,11 @@ async def create_bandobast(
     db.add(ev)
     await db.commit()
     await db.refresh(ev)
+    await emit_event(
+        "station.changed",
+        {"entity": "special_deployment", "action": "created", "event_id": ev.id, "name": ev.name},
+        db=db,
+    )
     return {"id": ev.id, "name": ev.name}
 
 
@@ -336,7 +386,7 @@ async def commit_bandobast_harvest(
 ):
     ev = await db.get(BandobastEvent, event_id)
     if ev is None:
-        raise HTTPException(status_code=404, detail="Bandobast event not found")
+        raise HTTPException(status_code=404, detail="Special deployment event not found")
     sim = await simulate_harvest(
         HarvestSimulateRequest(
             name=ev.name,
@@ -348,10 +398,25 @@ async def commit_bandobast_harvest(
         user=user,
         db=db,
     )
+    affected_stations: set[int] = set()
     for d in sim["draws"]:
+        affected_stations.add(int(d["station_id"]))
         existing = await db.get(HarvestDrawModel, (ev.id, d["officer_id"]))
         if not existing:
             db.add(HarvestDrawModel(event_id=ev.id, personnel_id=d["officer_id"], station_id=d["station_id"], explain=d))
+            db.add(
+                Notification(
+                    to_personnel=d["officer_id"],
+                    station_id=int(d["station_id"]),
+                    kind="DUTY_CHANGED",
+                    payload={
+                        "title": f"Special Deployment: {ev.name}",
+                        "body": f"Assigned to {ev.location} ({ev.during_start.strftime('%Y-%m-%d %H:%M')} to {ev.during_end.strftime('%Y-%m-%d %H:%M')}).",
+                        "event_id": ev.id,
+                    },
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
     await append_audit(
         db,
         action="BANDOBAST_HARVEST_COMMIT",
@@ -363,4 +428,46 @@ async def commit_bandobast_harvest(
         ip=user.ip,
     )
     await db.commit()
+    for sid in affected_stations:
+        await emit_event(
+            "assignment.changed",
+            {"entity": "special_deployment", "action": "committed", "event_id": ev.id, "station_id": sid},
+            station_id=sid,
+            db=db,
+        )
+    await emit_event(
+        "station.changed",
+        {"entity": "special_deployment", "action": "committed", "event_id": ev.id, "name": ev.name},
+        db=db,
+    )
     return {"ok": True, "event_id": ev.id, **sim}
+
+
+@router.delete("/bandobast/{event_id}")
+async def delete_bandobast(
+    event_id: int,
+    user: UserPrincipal = Depends(require_roles(Role.SP, Role.DYSP, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    ev = await db.get(BandobastEvent, event_id)
+    if ev is None:
+        raise HTTPException(status_code=404, detail="Special deployment event not found")
+    name = ev.name
+    await db.delete(ev)
+    await append_audit(
+        db,
+        action="BANDOBAST_DELETE",
+        entity="bandobast_event",
+        entity_id=str(event_id),
+        actor=user.user_id,
+        actor_role=user.role,
+        before={"name": name},
+        ip=user.ip,
+    )
+    await db.commit()
+    await emit_event(
+        "station.changed",
+        {"entity": "special_deployment", "action": "deleted", "event_id": event_id, "name": name},
+        db=db,
+    )
+    return {"ok": True, "id": event_id}

@@ -195,6 +195,12 @@ class Assignment(Base):
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="ENGINE")
     voided: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    duty_status: Mapped[str] = mapped_column(String(16), nullable=False, default="SCHEDULED")
+    actual_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    actual_end: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    actual_hours: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    extended_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    extension_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     explain: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
@@ -366,7 +372,44 @@ class Notification(Base):
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     payload: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EventOutbox(Base):
+    __tablename__ = "event_outbox"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    topic: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    station_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    target_role: Mapped[Optional[str]] = mapped_column(String(24), nullable=True, index=True)
+    target_personnel_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    payload: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, index=True)
+
+
+class SmsOutbox(Base):
+    __tablename__ = "sms_outbox"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    personnel_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    station_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    phone_e164: Mapped[str] = mapped_column(String(32), nullable=False)
+    lang: Mapped[str] = mapped_column(String(4), nullable=False, default="en")
+    template_code: Mapped[str] = mapped_column(String(48), nullable=False)
+    message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    ref_entity: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    ref_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="QUEUED", index=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="simulated")
+    provider_message_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Broadcast(Base):

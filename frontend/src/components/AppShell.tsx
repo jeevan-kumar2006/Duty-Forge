@@ -11,8 +11,10 @@ import {
   UserCheck,
   X,
   AlertCircle,
+  Radio,
 } from 'lucide-react';
 import type { NotificationItem, Station } from '../types/api';
+import type { SSEStatus } from '../hooks/useSSE';
 import { useAuth, allowedWorkspacesForRole, type WorkspaceKey } from '../context/AuthContext';
 import { useI18n } from '../i18n';
 import { Badge } from './ui';
@@ -25,6 +27,8 @@ interface AppShellProps {
   onStationChange: (id: number) => void;
   notifications: NotificationItem[];
   onMarkRead: (id: string) => void;
+  syncStatus?: SSEStatus;
+  lastSyncedAt?: string | null;
   children: React.ReactNode;
 }
 
@@ -83,6 +87,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   onStationChange,
   notifications,
   onMarkRead,
+  syncStatus = 'offline',
+  lastSyncedAt = null,
   children,
 }) => {
   const { user, offlineDemo, logout } = useAuth();
@@ -253,6 +259,36 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Live Sync Indicator */}
+            <div
+              className="hidden md:inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700"
+              title={lastSyncedAt ? `Last synced at ${lastSyncedAt}` : 'Real-time sync status'}
+            >
+              <Radio
+                className={`w-3 h-3 ${
+                  syncStatus === 'connected'
+                    ? 'text-emerald-600'
+                    : syncStatus === 'syncing'
+                      ? 'text-sky-600 animate-pulse'
+                      : syncStatus === 'reconnecting'
+                        ? 'text-amber-600 animate-pulse'
+                        : 'text-slate-400'
+                }`}
+              />
+              <span>
+                {syncStatus === 'connected'
+                  ? t('app.liveConnected')
+                  : syncStatus === 'syncing'
+                    ? t('app.syncing')
+                    : syncStatus === 'reconnecting'
+                      ? t('app.reconnecting')
+                      : t('app.disconnected')}
+              </span>
+              {lastSyncedAt && (
+                <span className="text-[10px] text-slate-500 tabular-nums">· {lastSyncedAt}</span>
+              )}
+            </div>
+
             {/* Station Selector (hidden for PERSONNEL) */}
             {showStationSelector && (
               <select

@@ -26,6 +26,7 @@ from ..models.dynamic import (
     Attendance,
     CoffCredit,
     DutyRequirement,
+    Roster,
     RosterSlot,
     StatusPeriod,
     StrainLedger,
@@ -199,9 +200,11 @@ async def build_station_snapshot(
         as_res = await db.execute(
             select(Assignment, RosterSlot)
             .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+            .join(Roster, Roster.id == RosterSlot.roster_id)
             .where(
                 Assignment.personnel_id.in_(p_ids),
                 Assignment.voided.is_(False),
+                Roster.state == "PUBLISHED",
                 Assignment.during_end >= datetime.combine(hist_14_start, time.min, tzinfo=timezone.utc),
                 Assignment.during_start < datetime.combine(start_date, time.min, tzinfo=timezone.utc),
             )

@@ -4,8 +4,8 @@ On-prem, bilingual (`kn`/`en`), deterministic, explainable HRMS and Smart Duty R
 
 ## Architecture
 - **`engine/`** — Pure Python roster core (stdlib + dataclasses only; zero DB/HTTP imports enforced via [`.importlinter`](.importlinter)). Implements gates `G1–G14`, passes `0–4`, fairness scoring (`1 - C_hat` escrow; override burden never used), pairing physics (composite `PC/HC + HG` Night Beats, ERSS driver lead, women posts), explain JSON with top-2 runner-ups, zero-drift conservation check (`Δ=0`), `0/1/2`-hop domino solver, 72-h Leave Pre-Flight shockwave, and District Safe-Harvest with Survival Skeleton hard lock.
-- **`backend/`** — FastAPI + SQLAlchemy 2.0 async + Alembic migrations (`001`, `002`) targeting PostgreSQL 16 (`pgcrypto`, `btree_gist`, `pgvector` for override reasons only) with a clean SQLite dev/test fallback enforcing equivalent invariants. Includes argon2id auth, JWT (15m) + refresh, 9 roles, Acting PSI-1 `acting_for` support, append-only SHA-256 audit hash chain, local offline override reason clustering, Jinja2/WeasyPrint R1–R8 reports with SHA-256 footer, and SSE `/api/v1/stream`.
-- **`frontend/`** — React 18 + TypeScript + Vite + Tailwind CSS with bilingual `kn`/`en` i18n, Noto Sans Kannada typography, 4 role-based workspaces (`Station`, `Command`, `District`, `My Duty`), and the shared print-ready bilingual `ಬಲಾಬಲ` Station Board mirroring Page 6.
+- **`backend/`** — FastAPI + SQLAlchemy 2.0 async + Alembic migrations (`001`–`006`) targeting PostgreSQL 16 (`pgcrypto`, `btree_gist`, `pgvector` for override reasons only) with a clean SQLite dev/test fallback enforcing equivalent invariants. Includes argon2id auth, JWT (15m) + refresh, 9 roles, Acting PSI-1 `acting_for` support, append-only SHA-256 audit hash chain, partial-overlap roster superseding, approval invalidation on material edits, actual vs. scheduled duty hours (`/start`, `/extend`, `/complete`), durable `EventOutbox` SSE with recipient/role/station-scoped delivery & replay gap detection, provider-independent bilingual EN/KN `SmsOutbox` (simulated mode by default), and Jinja2/WeasyPrint R1–R9 reports with SHA-256 footer & date filtering.
+- **`frontend/`** — React 18 + TypeScript + Vite + Tailwind CSS with bilingual `kn`/`en` i18n, Noto Sans Kannada typography, 4 role-based workspaces (`Station`, `Command`, `District` — `Strength Grid`, `Map & Emergencies`, real-time `Special Deployment`, and `My Duty`), shared print-ready bilingual `ಬಲಾಬಲ` Station Board mirroring Page 6, reusable entity hover previews & slide-over detail drawers (`PersonnelLink` / `StationLink`), and interactive Mapbox station pin popups with **More Info** drill-down.
 - **`seed/`** — Deterministic `random.Random(2026)` 4-station synthetic dataset:
   - **Vinobanagar (`ವಿನೋಬನಗರ`)**: Exact Page 6 strength (`1/4/6/13/25` vs `1/3/6/13/24`), belt nos., HG pool (`HG-196, 62, 177, 220, WHG-109`), pinned posts, and drifts `D1–D4`.
   - **Doddapete (`ದೊಡ್ಡಪೇಟೆ`)**: Surplus donor station for Safe-Harvest.
@@ -54,8 +54,7 @@ cd frontend && npm install && npm run dev
 
 ## Tests & Checks
 ```bash
-python -m pytest engine/tests -v
-python -m pytest backend/tests -v
-python -m importlinter.cli --config .importlinter
-cd frontend && npx tsc --noEmit && npm run build
+.\.venv\Scripts\python.exe -m pytest -q engine/tests backend/tests -rs   # 74 passed, 0 skipped
+.\.venv\Scripts\lint-imports.exe                                       # 1 kept, 0 broken
+Set-Location frontend; npm.cmd run typecheck; npm.cmd run build
 ```
