@@ -1162,9 +1162,6 @@ export const api = {
           : Array.isArray(raw.strain_series)
             ? (raw.strain_series as Record<string, unknown>[])
             : [];
-        const upcoming = Array.isArray(raw.upcoming_duties)
-          ? (raw.upcoming_duties as Record<string, unknown>[])
-          : [];
         const history = rawSeries.map((h) => {
           const isNight = Boolean(h.is_night ?? Number(h.nights ?? 0) > 0);
           return {
@@ -1175,6 +1172,7 @@ export const api = {
             ),
             su: Number(h.su ?? 0),
             is_night: isNight,
+            nights: Number(h.nights ?? Number(isNight)),
           };
         });
         // Compute trailing consecutive nights from series if backend didn't send consec_nights
@@ -1201,15 +1199,7 @@ export const api = {
             state: (String(c.state ?? 'ESCROW') as 'ESCROW' | 'REDEEMED' | 'EXPIRED'),
             source_note: String(c.source_note ?? 'Compensatory off credit'),
           })),
-          history:
-            history.length > 0
-              ? history
-              : upcoming.map((u) => ({
-                  date: String(u.start ?? '').slice(0, 10),
-                  duty: String(u.tpl_name_en ?? u.tpl_code ?? 'Assigned Duty'),
-                  su: 1.0,
-                  is_night: String(u.tpl_code ?? '').includes('_N') || String(u.tpl_code ?? '').startsWith('NB'),
-                })),
+          history,
         };
       },
       () => ({ ...DEMO_LEDGER, personnel_id: personnelId }),
@@ -2265,7 +2255,7 @@ export const api = {
               : {};
           const rawKind = String(item.kind ?? 'ROSTER_PUBLISHED').toUpperCase();
           const kind: NotificationItem['kind'] =
-            rawKind === 'ROSTER_PUBLISHED' ||
+            rawKind === 'NOTICE' || rawKind === 'ROSTER_PUBLISHED' ||
             rawKind === 'DUTY_CHANGED' ||
             rawKind === 'DOMINO_ALERT' ||
             rawKind === 'SHORTAGE' ||
@@ -2280,6 +2270,7 @@ export const api = {
             body: String(item.body ?? payload.message ?? payload.body ?? (payload.incident_id ? 'Incident ' + String(payload.incident_id).slice(0, 8) : '')),
             created_at: String(item.created_at ?? '').slice(0, 16).replace('T', ' '),
             read: Boolean(item.read ?? item.read_at),
+            important: payload.priority === 'important',
           };
         });
       },

@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from .api.v1 import (
     auth,
     incidents,
+    notices,
     district_forensics,
     domino_simulate,
     leave,
@@ -55,8 +56,15 @@ async def lifespan(_app: FastAPI):
                 "roster": (
                     ("parent_roster_id", "INTEGER"),
                 ),
+                "notification": (("to_user_id", "VARCHAR(36)"), ("delivered_at", "DATETIME"), ("acknowledged_at", "DATETIME")),
                 "assignment": (
                     ("acknowledged_at", "DATETIME"),
+                    ("duty_status", "VARCHAR(16) NOT NULL DEFAULT 'SCHEDULED'"),
+                    ("actual_start", "DATETIME"),
+                    ("actual_end", "DATETIME"),
+                    ("actual_hours", "NUMERIC(5,2)"),
+                    ("extended_minutes", "INTEGER NOT NULL DEFAULT 0"),
+                    ("extension_reason", "TEXT"),
                 ),
             }
             for tbl_name, cols_to_add in table_upgrades.items():
@@ -129,6 +137,7 @@ def create_app() -> FastAPI:
     )
 
     prefix = settings.api_prefix
+    app.include_router(notices.router, prefix=prefix)
     app.include_router(incidents.router, prefix=prefix)
     app.include_router(auth.router, prefix=prefix)
     app.include_router(personnel.router, prefix=prefix)

@@ -171,7 +171,7 @@ export interface PersonnelLedger {
   nights_28d: number;
   consec_nights: number;
   coff_credits: CoffCredit[];
-  history: { date: string; duty: string; su: number; is_night: boolean }[];
+  history: { nights?: number; date: string; duty: string; su: number; is_night: boolean }[];
 }
 
 export interface CaseHeadCount {
@@ -673,8 +673,9 @@ export interface AuditVerifyResult {
 }
 
 export interface NotificationItem {
+  important?: boolean;
   id: string;
-  kind: 'ROSTER_PUBLISHED' | 'DUTY_CHANGED' | 'DOMINO_ALERT' | 'SHORTAGE' | 'APPROVAL' | 'REMINDER' | `INCIDENT_${string}`;
+  kind: 'NOTICE' | 'ROSTER_PUBLISHED' | 'DUTY_CHANGED' | 'DOMINO_ALERT' | 'SHORTAGE' | 'APPROVAL' | 'REMINDER' | `INCIDENT_${string}`;
   title: string;
   body: string;
   created_at: string;

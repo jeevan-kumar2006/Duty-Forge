@@ -8,7 +8,7 @@ from typing import Optional, Set
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import select
+from sqlalchemy import select, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.audit import append_audit, verify_audit_chain
@@ -177,12 +177,15 @@ async def list_notifications(
 ):
     allowed = allowed_station_ids(user)
     query = select(Notification).where(
+        Notification.to_user_id.is_(None) | (Notification.to_user_id == user.user_id),
         Notification.to_personnel.is_(None) | (Notification.to_personnel == user.personnel_id),
         Notification.to_role.is_(None) | (Notification.to_role == user.role),
     )
     if allowed is not None:
         query = query.where(Notification.station_id.is_(None) | Notification.station_id.in_(allowed))
-    rows = list((await db.scalars(query.order_by(Notification.id.desc()).limit(100))).all())
+    important = case((Notification.payload["priority"].as_string() == "important", 0), else_=1)
+    query = query.order_by(Notification.read_at.is_not(None), important, Notification.id.desc())
+    rows = list((await db.scalars(query.limit(100))).all())
     now = datetime.now(timezone.utc)
     marked_delivered = False
     out = []
@@ -217,7 +220,8 @@ async def mark_notification_read(
     if n is None:
         raise HTTPException(status_code=404, detail="Notification not found")
     allowed = allowed_station_ids(user)
-    if ((n.to_personnel and n.to_personnel != user.personnel_id)
+    if ((n.to_user_id and n.to_user_id != user.user_id)
+            or (n.to_personnel and n.to_personnel != user.personnel_id)
             or (n.to_role and n.to_role != user.role)
             or (allowed is not None and n.station_id is not None and n.station_id not in allowed)):
         raise HTTPException(404, "Notification not found")
@@ -225,6 +229,9 @@ async def mark_notification_read(
     n.delivered_at = n.delivered_at or now
     n.read_at = n.read_at or now
     await db.commit()
+    if n.to_user_id:
+        await emit_event("notification.created", {"refresh": True}, station_id=n.station_id,
+                         target_role=n.to_role, db=db)
     return {"ok": True, "id": n.id, "read_at": n.read_at.isoformat()}
 
 
@@ -238,7 +245,8 @@ async def acknowledge_notification(
     if n is None:
         raise HTTPException(status_code=404, detail="Notification not found")
     allowed = allowed_station_ids(user)
-    if ((n.to_personnel and n.to_personnel != user.personnel_id)
+    if ((n.to_user_id and n.to_user_id != user.user_id)
+            or (n.to_personnel and n.to_personnel != user.personnel_id)
             or (n.to_role and n.to_role != user.role)
             or (allowed is not None and n.station_id is not None and n.station_id not in allowed)):
         raise HTTPException(404, "Notification not found")

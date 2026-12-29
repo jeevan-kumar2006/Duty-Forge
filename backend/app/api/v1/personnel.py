@@ -38,6 +38,7 @@ me_router = APIRouter(prefix="/me", tags=["me"])
 @me_router.get("/duties")
 async def get_my_duties(
     days: int = Query(default=7, ge=1, le=30),
+    start_date: Optional[date] = None,
     user: UserPrincipal = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -49,6 +50,10 @@ async def get_my_duties(
     p = await db.get(Personnel, user.personnel_id)
     station_name = st_map[p.station_id].name_en if (p and p.station_id in st_map) else ""
 
+    ist = timezone(timedelta(hours=5, minutes=30))
+    first_day = start_date or datetime.now(ist).date()
+    start = datetime.combine(first_day, datetime.min.time(), tzinfo=ist).astimezone(timezone.utc)
+    end = start + timedelta(days=days)
     # Only expose duties from PUBLISHED rosters so DRAFT/PROPOSED/APPROVED rosters stay out of personal duties
     as_rows = (
         await db.execute(
@@ -59,9 +64,11 @@ async def get_my_duties(
                 Assignment.personnel_id == user.personnel_id,
                 Assignment.voided.is_(False),
                 Roster.state == "PUBLISHED",
+                Assignment.during_end > start,
+                Assignment.during_start < end,
             )
             .order_by(Assignment.during_start.asc())
-            .limit(days * 2)
+
         )
     ).all()
 
@@ -79,8 +86,9 @@ async def get_my_duties(
                 )
             )
         ).scalars().first()
-        st_dt = a.during_start
-        en_dt = a.during_end
+        # SQLite drops the UTC offset from stored timestamps.
+        st_dt = (a.during_start if a.during_start.tzinfo else a.during_start.replace(tzinfo=timezone.utc)).astimezone(ist)
+        en_dt = (a.during_end if a.during_end.tzinfo else a.during_end.replace(tzinfo=timezone.utc)).astimezone(ist)
         window_str = (
             f"{st_dt.strftime('%H:%M')}-{en_dt.strftime('%H:%M')}"
             if (st_dt and en_dt)

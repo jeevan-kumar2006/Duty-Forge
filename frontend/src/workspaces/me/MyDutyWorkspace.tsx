@@ -15,7 +15,8 @@ import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useI18n } from '../../i18n';
 import { Badge, Button, Card, StatTile, Tabs } from '../../components/ui';
-import { todayIst } from '../../utils/date';
+import { DEMO_MY_DUTIES } from '../../api/demoData';
+import { addDaysIso, todayIst } from '../../utils/date';
 
 type Tab = 'duties' | 'leave' | 'ledger' | 'notifications';
 
@@ -40,14 +41,20 @@ const CREDIT_STATE_LABELS: Record<string, string> = {
   EXPIRED: 'Expired',
 };
 
-export const MyDutyWorkspace: React.FC = () => {
-  const { user } = useAuth();
-  const { t } = useI18n();
+export const MyDutyWorkspace: React.FC<{
+  notifications: NotificationItem[];
+  onMarkRead: (id:string) => void;
+}> = ({ notifications, onMarkRead }) => {
+  const { user, offlineDemo } = useAuth();
+  const { t, lang } = useI18n();
+  const kn = lang === 'kn';
   const [tab, setTab] = useState<Tab>('duties');
   const [duties, setDuties] = useState<MyDutyItem[]>([]);
   const [balances, setBalances] = useState<LeaveBalance[]>([]);
   const [ledger, setLedger] = useState<PersonnelLedger | null>(null);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [preview, setPreview] = useState(false);
+  const [dutyError, setDutyError] = useState(false);
+  const requestId = useRef(0);
   const [myLeaves, setMyLeaves] = useState<LeaveRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -79,22 +86,24 @@ export const MyDutyWorkspace: React.FC = () => {
   };
 
   const loadAll = useCallback(async () => {
+    const current = ++requestId.current;
     setLoading(true);
     try {
-      const [d, b, l, n, lv] = await Promise.all([
-        api.getMyDuties().catch(() => []),
+      const [d, b, l, lv] = await Promise.all([
+        api.getMyDuties().catch(() => null),
         pid ? api.getLeaveBalances(pid).catch(() => []) : Promise.resolve([]),
         pid ? api.getPersonnelLedger(pid).catch(() => null) : Promise.resolve(null),
-        api.getNotifications().catch(() => []),
         api.getLeaves().catch(() => []),
       ]);
-      setDuties(d);
+      if (current !== requestId.current) return;
+      setDutyError(d === null);
+      if (d !== null) setDuties(d);
+      if (d?.length) setPreview(false);
       setBalances(b);
       setLedger(l);
-      setNotifications(n);
       setMyLeaves(pid ? lv.filter((item) => item.personnel_id === pid) : lv);
     } finally {
-      setLoading(false);
+      if (current === requestId.current) setLoading(false);
     }
   }, [pid]);
 
@@ -150,9 +159,13 @@ export const MyDutyWorkspace: React.FC = () => {
     { key: 'notifications', label: t('nav.notifications'), icon: <Bell className="w-3.5 h-3.5" /> },
   ];
 
-  const totalShifts28d = ledger?.history.length ?? 0;
-  const estHours28d = totalShifts28d * 10;
-  const availableCoff = ledger?.coff_credits.filter((c) => c.state === 'ESCROW').length ?? 0;
+  const sample = offlineDemo || (preview && duties.length === 0 && !dutyError);
+  const today = todayIst();
+  const visibleDuties = sample
+    ? DEMO_MY_DUTIES.map((d, i) => ({ ...d, date: addDaysIso(today, i) }))
+    : duties;
+  const recent = (ledger?.history ?? []).filter(h => h.date >= addDaysIso(today, -27) && h.date <= today);
+  const availableCoff = ledger?.coff_credits.filter((c) => c.state === 'ESCROW' && c.expires_on >= today).length ?? 0;
 
   return (
     <div className="space-y-4">
@@ -180,13 +193,24 @@ export const MyDutyWorkspace: React.FC = () => {
 
       {tab === 'duties' && (
         <Card title={t('me.dutiesHeading')} subtitle="Your upcoming published shifts, timings, and partner details.">
-          {duties.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-500">
-              {loading ? 'Loading assigned duties...' : 'No upcoming duties scheduled yet.'}
+          {sample && <div className="mb-3 rounded-md bg-amber-50 text-amber-950 p-3 text-sm flex items-center justify-between gap-3">
+            <span>{kn ? 'ಮಾದರಿ ವಾರ • ನಿಜವಾದ ಕರ್ತವ್ಯಗಳಲ್ಲ' : 'Sample week · These are fictional duties for demonstration only.'}</span>
+            {!offlineDemo && <button className="underline" onClick={()=>setPreview(false)}>{kn ? 'ಮುಚ್ಚಿ' : 'Exit preview'}</button>}
+          </div>}
+          {dutyError ? (
+            <div role="alert" className="py-4 text-sm text-red-800">Could not refresh duties. <button className="underline" onClick={()=>void loadAll()}>Retry</button></div>
+          ) : visibleDuties.length === 0 ? (
+            <div className="py-8 text-center text-sm text-slate-600">
+              {loading ? 'Loading assigned duties...' : <>
+                <p>{kn ? 'ಮುಂದಿನ ಏಳು ದಿನಗಳಿಗೆ ಕರ್ತವ್ಯ ಪ್ರಕಟವಾಗಿಲ್ಲ.' : 'No published duties for the next seven days.'}</p>
+                <button className="mt-3 font-semibold text-teal-800 underline" onClick={()=>setPreview(true)}>
+                  {kn ? 'ಮಾದರಿ ವಾರ ವೀಕ್ಷಿಸಿ' : 'Preview a sample week'}
+                </button>
+              </>}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {duties.map((d) => (
+              {visibleDuties.map((d) => (
                 <div
                   key={d.id}
                   className={`border rounded-lg p-3.5 ${
@@ -221,14 +245,13 @@ export const MyDutyWorkspace: React.FC = () => {
                       <span className="opacity-70">Solo / Station Duty</span>
                     )}
                     <div className="flex items-center gap-2">
-                      {d.acknowledged_at ? (
+                      {sample ? <Badge tone="neutral">Demo</Badge> : d.acknowledged_at ? (
                         <Badge tone="success">Acknowledged</Badge>
                       ) : (
                         <Button size="sm" variant="primary" onClick={() => handleAcknowledgeDuty(d.id)}>
                           Acknowledge
                         </Button>
                       )}
-                      <span className="font-mono font-semibold tabular-nums">{d.strain_su.toFixed(1)} load</span>
                     </div>
                   </div>
                 </div>
@@ -360,29 +383,18 @@ export const MyDutyWorkspace: React.FC = () => {
 
       {tab === 'ledger' && (
         !ledger ? (
-          <Card title="My Load Ledger">
+          <Card title="My Workload">
             <div className="py-8 text-center text-xs text-slate-500">
               {loading ? 'Loading workload ledger...' : 'No duty load data available for this account.'}
             </div>
           </Card>
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 gap-3">
               <StatTile
-                label="28-Day Duty Load"
-                value={`${ledger.su_28d.toFixed(1)} pts`}
-                hint={`${totalShifts28d} shifts (~${estHours28d} hrs)`}
-                tone="navy"
-              />
-              <StatTile
-                label="Station Average Load"
-                value={`${ledger.station_median_su.toFixed(1)} pts`}
-                hint={ledger.su_28d <= ledger.station_median_su ? 'At or below station average' : 'Above station average'}
-              />
-              <StatTile
-                label="Night Shifts (28d)"
-                value={ledger.nights_28d}
-                hint={`Consecutive nights: ${ledger.consec_nights}`}
+                label={kn ? 'ರಾತ್ರಿ ಪಾಳಿ' : 'Night shifts'}
+                value={recent.reduce((sum, h) => sum + (h.nights ?? Number(h.is_night)), 0)}
+                hint={kn ? 'ಕಳೆದ 28 ದಿನಗಳಲ್ಲಿ' : 'Recorded in the past 28 days'}
               />
               <StatTile
                 label="Compensatory Offs"
@@ -419,7 +431,7 @@ export const MyDutyWorkspace: React.FC = () => {
                 )}
               </Card>
               <Card title="Recent Duty Log (28 Days)" bodyClassName="p-0">
-                {ledger.history.length === 0 ? (
+                {recent.length === 0 ? (
                   <div className="py-6 text-center text-xs text-slate-500">
                     No recent duty entries found.
                   </div>
@@ -430,11 +442,11 @@ export const MyDutyWorkspace: React.FC = () => {
                         <tr>
                           <th className="py-2 px-3">Date</th>
                           <th className="py-2 px-3">Duty / Shift</th>
-                          <th className="py-2 px-3 text-right">Load</th>
+
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 tabular-nums">
-                        {ledger.history.map((h, i) => (
+                        {recent.slice().reverse().map((h, i) => (
                           <tr key={i} className="hover:bg-slate-50">
                             <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">{h.date}</td>
                             <td className="py-2 px-3">
@@ -444,9 +456,6 @@ export const MyDutyWorkspace: React.FC = () => {
                                   Night
                                 </Badge>
                               )}
-                            </td>
-                            <td className="py-2 px-3 text-right font-semibold text-navy-900 whitespace-nowrap">
-                              {h.su.toFixed(1)} pts
                             </td>
                           </tr>
                         ))}
@@ -467,7 +476,7 @@ export const MyDutyWorkspace: React.FC = () => {
           ) : (
             <div className="divide-y divide-slate-100">
               {notifications.map((n) => (
-                <div key={n.id} className="py-3 flex items-start justify-between gap-3 text-xs">
+                <div key={n.id} className={`p-3 flex flex-wrap items-start justify-between gap-3 text-xs ${n.read ? "" : n.important ? "bg-red-50" : "bg-teal-50"}`}>
                   <div>
                     <div className="font-semibold text-navy-900 flex items-center gap-2">
                       {n.title}
@@ -475,7 +484,8 @@ export const MyDutyWorkspace: React.FC = () => {
                         {n.kind.replace(/_/g, ' ')}
                       </Badge>
                     </div>
-                    <p className="text-slate-600 mt-0.5">{n.body}</p>
+                    <p className="text-slate-600 mt-0.5 break-words">{n.body}</p>
+                    {!n.read && <button onClick={()=>onMarkRead(n.id)} className="mt-2 text-teal-800 underline font-semibold">{kn ? 'ಓದಲಾಗಿದೆ' : 'Mark as read'}</button>}
                   </div>
                   <span className="text-xs text-slate-600 whitespace-nowrap">{n.created_at}</span>
                 </div>

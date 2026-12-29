@@ -14,6 +14,7 @@ import {
   Radio,
 } from 'lucide-react';
 import type { NotificationItem, Station } from '../types/api';
+import { ComposeNotice, ImportantNotice } from './Notices';
 import type { SSEStatus } from '../hooks/useSSE';
 import { useAuth, allowedWorkspacesForRole, type WorkspaceKey } from '../context/AuthContext';
 import { useI18n } from '../i18n';
@@ -105,7 +106,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNotifOpen(false);
+      if (e.key === 'Escape' && !notifRef.current?.querySelector('dialog[open]')) setNotifOpen(false);
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -342,6 +343,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 >
                   <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                     <span className="text-xs font-bold text-navy-900">{t('nav.notifications')}</span>
+                    {!offlineDemo && user && (['SP','DYSP','SHO'].includes(user.role) ||
+                      (user.role === 'ACTING_PSI' && allowedWorkspaces.includes('command'))) && <ComposeNotice />}
                     <Badge tone="neutral">{unread} unread</Badge>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
@@ -353,8 +356,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                           key={n.id}
                           type="button"
                           onClick={() => onMarkRead(n.id)}
-                          className={`w-full text-left px-3 py-2.5 hover:bg-slate-50 ${
-                            n.read ? 'opacity-75' : 'bg-navy-50/50'
+                          className={`w-full break-words text-left px-3 py-2.5 hover:bg-slate-50 ${
+                            n.read ? 'opacity-75' : n.important ? 'bg-red-50 border-l-4 border-red-700' : 'bg-navy-50/50 border-l-4 border-teal-700'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -372,6 +375,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </header>
 
+        <ImportantNotice items={notifications} read={onMarkRead} />
         {/* Offline Demo Indicator */}
         {offlineDemo && (
           <div className="no-print bg-amber-50 border-b border-amber-200 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">

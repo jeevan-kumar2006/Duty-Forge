@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState, useCallback } from 'react';
+import React, { lazy, Suspense, useRef, useEffect, useState, useCallback } from 'react';
 import {
   AuthProvider,
   useAuth,
@@ -58,13 +58,34 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [user]);
 
+  const inboxRequest = useRef(0);
+  const [inboxError, setInboxError] = useState('');
+  const refreshInbox = useCallback(async () => {
+    const current = ++inboxRequest.current;
+    try {
+      const rows = await api.getNotifications();
+      if (current === inboxRequest.current) {
+        setNotifications(rows);
+        setInboxError('');
+      }
+    } catch {
+      if (current === inboxRequest.current) setInboxError('Could not refresh notifications.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshInbox();
+    window.addEventListener('df:refresh', refreshInbox);
+    window.addEventListener('focus', refreshInbox);
+    return () => {
+      window.removeEventListener('df:refresh', refreshInbox);
+      window.removeEventListener('focus', refreshInbox);
+    };
+  }, [refreshInbox]);
+
   const loadMeta = useCallback(async () => {
-    const [st, nt] = await Promise.all([
-      api.getStations().catch(() => []),
-      api.getNotifications().catch(() => []),
-    ]);
+    const st = await api.getStations().catch(() => []);
     setStations(st);
-    setNotifications(nt);
     if (st.length > 0) {
       setStationId((prev) => (st.some((s) => s.id === prev) ? prev : st[0].id));
     }
@@ -80,9 +101,9 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [user, workspace, stationId, boardDate]);
 
-  const { status: sseStatus, lastSyncedAt } = useSSE(Boolean(user), () => {
+  const { status: sseStatus, lastSyncedAt } = useSSE(Boolean(user), (event) => {
+    if (event.topic === 'notification.created') { void refreshInbox(); return; }
     window.dispatchEvent(new Event('df:refresh'));
-    api.getNotifications().then(setNotifications);
     if (workspace === 'board') {
       api.getStationBoard(stationId, boardDate).then(setSharedBoard);
     }
@@ -93,7 +114,6 @@ const AuthenticatedApp: React.FC = () => {
     if (!user || sseStatus !== 'offline') return;
     const timer = window.setInterval(() => {
       if (!document.hidden) {
-        api.getNotifications().then(setNotifications);
         window.dispatchEvent(new Event('df:refresh'));
       }
     }, 30000);
@@ -101,10 +121,18 @@ const AuthenticatedApp: React.FC = () => {
   }, [user, sseStatus]);
 
   const handleMarkRead = async (id: string) => {
-    await api.markNotificationRead(id);
+    try {
+      await api.markNotificationRead(id);
+    } catch {
+      setInboxError('Could not mark notification as read. Please try again.');
+      return;
+    }
+    setInboxError('');
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+    void refreshInbox();
   };
 
+  const inbox = [...notifications].sort((a,b) => Number(a.read)-Number(b.read) || Number(!!b.important)-Number(!!a.important));
   if (!user) return <LoginPage />;
 
   const allowed = allowedWorkspacesForRole(user.role, user);
@@ -130,11 +158,12 @@ const AuthenticatedApp: React.FC = () => {
         stations={stations}
         stationId={stationId}
         onStationChange={setStationId}
-        notifications={notifications}
+        notifications={inbox}
         onMarkRead={handleMarkRead}
         syncStatus={sseStatus}
         lastSyncedAt={lastSyncedAt}
       >
+        {inboxError && <p role="alert" className="text-sm text-rose-800">{inboxError} <button className="underline" onClick={refreshInbox}>Refresh inbox</button></p>}
         <Suspense fallback={<WorkspaceFallback />}>
           {activeWorkspace === 'station' && <StationWorkspace stationId={stationId} />}
           {activeWorkspace === 'command' && (
@@ -145,7 +174,7 @@ const AuthenticatedApp: React.FC = () => {
             />
           )}
           {activeWorkspace === 'district' && <DistrictWorkspace />}
-          {activeWorkspace === 'me' && <MyDutyWorkspace />}
+          {activeWorkspace === 'me' && <MyDutyWorkspace notifications={inbox} onMarkRead={handleMarkRead} />}
           {activeWorkspace === 'board' && sharedBoard && (
             <BalabalaBoard board={sharedBoard} onDateChange={setBoardDate} />
           )}

@@ -366,6 +366,7 @@ class Notification(Base):
     __tablename__ = "notification"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    to_user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     to_personnel: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
     to_role: Mapped[Optional[str]] = mapped_column(String(24), nullable=True, index=True)
     station_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
