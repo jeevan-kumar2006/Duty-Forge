@@ -1,0 +1,364 @@
+"""Domino (2-hop augmenting path), Simulate (shockwave/harvest), and Bandobast endpoints."""
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from engine import (
+    HarvestEvent,
+    HarvestQuotaItem,
+    StatusDelta,
+    generate as engine_generate,
+    plan_harvest,
+    run_shockwave,
+    solve_domino,
+)
+
+from ...core.audit import append_audit
+from ...core.db import get_db
+from ...core.rbac import Role, UserPrincipal, assert_station_scope, get_current_user, require_roles
+from ...core.sse import emit_event
+from ...models.dynamic import (
+    Assignment,
+    BandobastEvent,
+    DominoPlan as DominoPlanModel,
+    HarvestDraw as HarvestDrawModel,
+    Notification,
+    Roster,
+    RosterSlot,
+)
+from ...models.static import Personnel, Station
+from ...schemas.roster import (
+    BandobastCreate,
+    DominoPlanRequest,
+    HarvestSimulateRequest,
+    ShockwaveSimulateRequest,
+)
+from ...services.snapshot_builder import build_station_snapshot
+
+router = APIRouter(tags=["domino_simulate"])
+
+
+@router.post("/domino/plan")
+async def create_domino_plan(
+    body: DominoPlanRequest,
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SW, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    roster = await db.get(Roster, body.roster_id)
+    if roster is None:
+        raise HTTPException(status_code=404, detail="Roster not found")
+    assert_station_scope(user, roster.station_id)
+    slot = await db.get(RosterSlot, body.slot_id)
+    if slot is None:
+        raise HTTPException(status_code=404, detail="Slot not found")
+
+    snap = await build_station_snapshot(db, roster.station_id, roster.start_date, roster.end_date)
+    proposal = engine_generate(snap)
+    plan = solve_domino(snap, proposal, slot.slot_key, body.absent_personnel_id)
+    if plan is None:
+        return {"ok": False, "hops": 0, "moves": [], "reason": "No augmenting path found"}
+
+    p_map = {p.id: p.label for p in (await db.execute(select(Personnel).where(Personnel.station_id == roster.station_id))).scalars().all()}
+    chain = [
+        {
+            "officer_id": m.officer_id,
+            "label": p_map.get(m.officer_id, m.officer_id),
+            "from_slot_id": m.from_slot_id,
+            "to_slot_id": m.to_slot_id,
+            "action": m.action,
+            "disruption_cost": m.disruption_cost,
+            "delta_su": m.delta_su,
+            "detail": m.detail,
+        }
+        for m in plan.moves
+    ]
+    rec = DominoPlanModel(
+        roster_id=roster.id,
+        trigger_assignment=None,
+        absent_personnel_id=body.absent_personnel_id,
+        hops=plan.hops,
+        chain=chain,
+        cost=Decimal(str(round(plan.cost, 3))),
+        state="PROPOSED",
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(rec)
+    await db.commit()
+    await db.refresh(rec)
+    return {
+        "id": rec.id,
+        "ok": plan.ok,
+        "hops": plan.hops,
+        "cost": round(plan.cost, 3),
+        "reason": plan.reason,
+        "chain": chain,
+        "dropped_slots": list(plan.dropped_slots),
+    }
+
+
+@router.post("/domino/{plan_id}/commit")
+async def commit_domino_plan(
+    plan_id: int,
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    rec = await db.get(DominoPlanModel, plan_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Domino plan not found")
+    roster = await db.get(Roster, rec.roster_id)
+    if roster is None:
+        raise HTTPException(status_code=404, detail="Roster not found")
+    assert_station_scope(user, roster.station_id)
+    if rec.state == "COMMITTED":
+        return {"ok": True, "already_committed": True}
+
+    slots = (await db.execute(select(RosterSlot).where(RosterSlot.roster_id == roster.id))).scalars().all()
+    slot_by_key = {s.slot_key: s for s in slots}
+
+    # Atomically apply moves (void old, insert new with source=DOMINO)
+    for m in rec.chain or []:
+        oid = m.get("officer_id")
+        from_key = m.get("from_slot_id")
+        to_key = m.get("to_slot_id")
+        if from_key and from_key in slot_by_key:
+            old_slot = slot_by_key[from_key]
+            olds = (
+                await db.execute(
+                    select(Assignment).where(
+                        Assignment.slot_id == old_slot.id,
+                        Assignment.personnel_id == oid,
+                        Assignment.voided.is_(False),
+                    )
+                )
+            ).scalars().all()
+            for oa in olds:
+                oa.voided = True
+        if to_key and to_key in slot_by_key:
+            new_slot = slot_by_key[to_key]
+            db.add(
+                Assignment(
+                    slot_id=new_slot.id,
+                    personnel_id=oid,
+                    member_role="SOLO",
+                    during_start=new_slot.during_start,
+                    during_end=new_slot.during_end,
+                    source="DOMINO",
+                    voided=False,
+                    explain={"v": 1, "source": "DOMINO", "domino_plan_id": rec.id, "cost": m.get("disruption_cost", 0)},
+                )
+            )
+            db.add(
+                Notification(
+                    to_personnel=oid,
+                    station_id=roster.station_id,
+                    kind="DUTY_CHANGED",
+                    payload={"source": "DOMINO", "to_slot": to_key, "plan_id": rec.id},
+                )
+            )
+
+    rec.state = "COMMITTED"
+    rec.committed_by = user.user_id
+    roster.version = int(roster.version) + 1
+    await append_audit(
+        db,
+        action="DOMINO_COMMIT",
+        entity="domino_plan",
+        entity_id=str(rec.id),
+        actor=user.user_id,
+        actor_role=user.role,
+        acting_for=user.acting_for,
+        station_id=roster.station_id,
+        after={"hops": rec.hops, "moves": len(rec.chain or []), "roster_version": roster.version},
+        ip=user.ip,
+    )
+    await db.commit()
+    await emit_event("assignment.changed", {"roster_id": roster.id, "source": "DOMINO", "plan_id": rec.id}, station_id=roster.station_id, db=db)
+    await emit_event("board.delta", {"station_id": roster.station_id, "domino_committed": rec.id}, station_id=roster.station_id, db=db)
+    return {"ok": True, "plan_id": rec.id, "roster_version": roster.version, "state": "COMMITTED"}
+
+
+@router.post("/simulate/shockwave")
+async def simulate_shockwave(
+    body: ShockwaveSimulateRequest,
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.DYSP, Role.SP, Role.SW, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    assert_station_scope(user, body.station_id)
+    horizon_days = max(1, (body.horizon_hours + 23) // 24)
+    snap = await build_station_snapshot(
+        db,
+        body.station_id,
+        body.start_date,
+        body.start_date + timedelta(days=horizon_days),
+        as_of=datetime.combine(body.start_date, time(8, 0), tzinfo=timezone.utc),
+    )
+    delta = StatusDelta(
+        officer_id=body.personnel_id,
+        status=body.status,
+        start=datetime.combine(body.start_date, time(0, 0), tzinfo=timezone.utc),
+        end=datetime.combine(body.end_date, time(23, 59), tzinfo=timezone.utc),
+    )
+    rep = run_shockwave(snap, [delta], horizon_hours=body.horizon_hours)
+    return {
+        "ok": rep.ok,
+        "horizon_hours": rep.horizon_hours,
+        "elapsed_ms": round(rep.elapsed_ms, 3),
+        "cliffs": [
+            {
+                "block_id": c.block_id,
+                "tpl_code": c.tpl_code,
+                "base_slack": c.base_slack,
+                "new_slack": c.new_slack,
+                "required": c.required,
+                "eligible_free": c.eligible_free,
+                "criticality": c.criticality,
+                "cause": c.cause,
+            }
+            for c in rep.cliffs
+        ],
+        "suggestions": list(rep.suggestions),
+    }
+
+
+@router.post("/simulate/harvest")
+async def simulate_harvest(
+    body: HarvestSimulateRequest,
+    user: UserPrincipal = Depends(require_roles(Role.SP, Role.DYSP, Role.DCRB, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    q = select(Station)
+    if body.station_ids:
+        q = q.where(Station.id.in_(body.station_ids))
+    stations = list((await db.execute(q)).scalars().all())
+    start_d = body.during_start.date()
+    end_d = body.during_end.date()
+    snaps = [await build_station_snapshot(db, s.id, start_d, end_d) for s in stations]
+    st_names = {s.id: s.name_en for s in stations}
+
+    event = HarvestEvent(
+        name=body.name,
+        start=body.during_start.replace(tzinfo=timezone.utc) if body.during_start.tzinfo is None else body.during_start,
+        end=body.during_end.replace(tzinfo=timezone.utc) if body.during_end.tzinfo is None else body.during_end,
+        quota=tuple(HarvestQuotaItem(rank=r.upper(), count=int(n)) for r, n in body.quota.items() if int(n) > 0),
+        transit_hours=body.transit_hours,
+    )
+    plan = plan_harvest(snaps, event)
+    return {
+        "ok": plan.ok,
+        "elapsed_ms": round(plan.elapsed_ms, 3),
+        "draws": [
+            {
+                "station_id": d.station_id,
+                "station_name": st_names.get(d.station_id, str(d.station_id)),
+                "officer_id": d.officer_id,
+                "rank": d.rank,
+                "su_28d": d.su_28d,
+                "reason": d.reason,
+            }
+            for d in plan.draws
+        ],
+        "unmet": dict(plan.unmet),
+        "unmet_reasons": dict(plan.unmet_reasons),
+        "station_slack": [
+            {
+                "station_id": ss.station_id,
+                "station_name": st_names.get(ss.station_id, str(ss.station_id)),
+                "actual": ss.actual,
+                "free_before": ss.free_before,
+                "drawn": ss.drawn,
+                "skeleton_required": ss.skeleton_required,
+                "floor_reserved": ss.floor_reserved,
+                "surplus_before": ss.surplus_before,
+                "surplus_after": ss.surplus_after,
+                "skeleton_ok": ss.skeleton_ok,
+            }
+            for ss in plan.station_slack
+        ],
+        "skeleton_proof": {str(k): dict(v) for k, v in plan.skeleton_proof.items()},
+    }
+
+
+@router.get("/bandobast")
+async def list_bandobast(
+    user: UserPrincipal = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (await db.execute(select(BandobastEvent).order_by(BandobastEvent.id.desc()))).scalars().all()
+    return [
+        {
+            "id": e.id,
+            "name": e.name,
+            "during_start": e.during_start.isoformat(),
+            "during_end": e.during_end.isoformat(),
+            "location": e.location,
+            "transit_hours": e.transit_hours,
+            "quota": e.quota,
+        }
+        for e in rows
+    ]
+
+
+@router.post("/bandobast", status_code=201)
+async def create_bandobast(
+    body: BandobastCreate,
+    user: UserPrincipal = Depends(require_roles(Role.SP, Role.DYSP, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    ev = BandobastEvent(
+        name=body.name,
+        during_start=body.during_start,
+        during_end=body.during_end,
+        location=body.location,
+        transit_hours=body.transit_hours,
+        quota=body.quota,
+        created_by=user.user_id,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(ev)
+    await db.commit()
+    await db.refresh(ev)
+    return {"id": ev.id, "name": ev.name}
+
+
+@router.post("/bandobast/{event_id}/commit-harvest")
+async def commit_bandobast_harvest(
+    event_id: int,
+    user: UserPrincipal = Depends(require_roles(Role.SP, Role.DYSP, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    ev = await db.get(BandobastEvent, event_id)
+    if ev is None:
+        raise HTTPException(status_code=404, detail="Bandobast event not found")
+    sim = await simulate_harvest(
+        HarvestSimulateRequest(
+            name=ev.name,
+            during_start=ev.during_start,
+            during_end=ev.during_end,
+            transit_hours=ev.transit_hours,
+            quota=ev.quota,
+        ),
+        user=user,
+        db=db,
+    )
+    for d in sim["draws"]:
+        existing = await db.get(HarvestDrawModel, (ev.id, d["officer_id"]))
+        if not existing:
+            db.add(HarvestDrawModel(event_id=ev.id, personnel_id=d["officer_id"], station_id=d["station_id"], explain=d))
+    await append_audit(
+        db,
+        action="BANDOBAST_HARVEST_COMMIT",
+        entity="bandobast_event",
+        entity_id=str(ev.id),
+        actor=user.user_id,
+        actor_role=user.role,
+        after={"drawn": len(sim["draws"]), "unmet": sim["unmet"]},
+        ip=user.ip,
+    )
+    await db.commit()
+    return {"ok": True, "event_id": ev.id, **sim}

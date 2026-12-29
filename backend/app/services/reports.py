@@ -1,0 +1,312 @@
+"""Reports R1–R8 generator (Jinja2 HTML -> WeasyPrint PDF when available, CSV + HTML fallback)."""
+from __future__ import annotations
+
+import csv
+import io
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..core.config import settings
+from ..core.security import sha256_bytes, sha256_hex
+from ..models.dynamic import (
+    Assignment,
+    Attendance,
+    LeaveRequest,
+    Override,
+    ReportJob,
+    Roster,
+    RosterSlot,
+    StrainLedger,
+    UnfilledSlot,
+)
+from ..models.static import DutyTemplate, Personnel, Station, StationSanction
+
+TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "reports" / "templates"
+
+REPORT_CATALOG = {
+    "R1": ("Strength Report (Sanctioned / Actual / Vacant)", "ಸಿಬ್ಬಂದಿ ಬಲ ವರದಿ"),
+    "R2": ("Rosters (Daily / Weekly / Monthly)", "ಕರ್ತವ್ಯ ಪಟ್ಟಿ ವರದಿ"),
+    "R3": ("Duty History", "ಕರ್ತವ್ಯ ಇತಿಹಾಸ"),
+    "R4": ("Leave & Attendance", "ರಜೆ ಮತ್ತು ಹಾಜರಾತಿ"),
+    "R5": ("Workload & Strain Ledger", "ಕೆಲಸದ ಒತ್ತಡ ವರದಿ"),
+    "R6": ("Repeated Assignments", "ಪುನರಾವರ್ತಿತ ಕರ್ತವ್ಯಗಳು"),
+    "R7": ("Shortages & Unfilled Slots", "ಕೊರತೆ ಮತ್ತು ಭರ್ತಿಯಾಗದ ಹುದ್ದೆಗಳು"),
+    "R8": ("Manual Changes & Override Reasons", "ಕೈಪಿಡಿ ಬದಲಾವಣೆಗಳು ಮತ್ತು ಕಾರಣಗಳು"),
+}
+
+try:
+    import weasyprint  # type: ignore
+
+    _HAS_WEASYPRINT = True
+except Exception:
+    _HAS_WEASYPRINT = False
+    weasyprint = None
+
+
+def _get_jinja_env() -> Environment:
+    TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+    return Environment(
+        loader=FileSystemLoader(str(TEMPLATES_DIR)),
+        autoescape=select_autoescape(["html", "xml"]),
+    )
+
+
+async def _collect_report_rows(
+    db: AsyncSession,
+    code: str,
+    station_id: Optional[int] = None,
+) -> Tuple[List[str], List[List[Any]]]:
+    st_map = {s.id: s for s in (await db.execute(select(Station))).scalars().all()}
+    p_map = {p.id: p for p in (await db.execute(select(Personnel))).scalars().all()}
+
+    if code == "R1":
+        headers = ["Station", "Rank", "Sanctioned", "Actual", "Vacant"]
+        q = select(StationSanction)
+        if station_id:
+            q = q.where(StationSanction.station_id == station_id)
+        rows = []
+        for ss in (await db.execute(q)).scalars().all():
+            act = sum(
+                1
+                for p in p_map.values()
+                if p.station_id == ss.station_id and p.rank == ss.rank and p.active and not p.is_auxiliary
+            )
+            st = st_map.get(ss.station_id)
+            rows.append([st.name_en if st else ss.station_id, ss.rank, ss.sanctioned, act, ss.sanctioned - act])
+        return headers, rows
+
+    if code == "R2":
+        headers = ["Roster ID", "Station", "Period", "Start", "End", "State", "Version", "Proposal Hash"]
+        q = select(Roster).order_by(Roster.id.desc())
+        if station_id:
+            q = q.where(Roster.station_id == station_id)
+        rows = [
+            [
+                r.id,
+                st_map[r.station_id].name_en if r.station_id in st_map else r.station_id,
+                r.period,
+                r.start_date.isoformat(),
+                r.end_date.isoformat(),
+                r.state,
+                r.version,
+                (r.proposal_hash or "")[:12],
+            ]
+            for r in (await db.execute(q)).scalars().all()
+        ]
+        return headers, rows
+
+    if code == "R3":
+        headers = ["Assignment ID", "Officer", "Rank", "Template", "Start", "End", "Source", "Voided"]
+        tpl_map = {t.id: t for t in (await db.execute(select(DutyTemplate))).scalars().all()}
+        q = select(Assignment, RosterSlot).join(RosterSlot, RosterSlot.id == Assignment.slot_id).order_by(Assignment.id.desc()).limit(200)
+        rows = []
+        for a, rs in (await db.execute(q)).all():
+            p = p_map.get(a.personnel_id)
+            if station_id and (not p or p.station_id != station_id):
+                continue
+            tpl = tpl_map.get(rs.template_id)
+            rows.append(
+                [
+                    a.id,
+                    p.label if p else a.personnel_id,
+                    p.rank if p else "",
+                    tpl.code if tpl else rs.template_id,
+                    a.during_start.isoformat() if a.during_start else "",
+                    a.during_end.isoformat() if a.during_end else "",
+                    a.source,
+                    "YES" if a.voided else "NO",
+                ]
+            )
+        return headers, rows
+
+    if code == "R4":
+        headers = ["Leave ID", "Officer", "Station", "Kind", "Start", "End", "State", "Reason"]
+        rows = []
+        for lv in (await db.execute(select(LeaveRequest).order_by(LeaveRequest.id.desc()))).scalars().all():
+            p = p_map.get(lv.personnel_id)
+            if station_id and (not p or p.station_id != station_id):
+                continue
+            st = st_map.get(p.station_id) if p else None
+            rows.append(
+                [lv.id, p.label if p else lv.personnel_id, st.name_en if st else "", lv.kind, lv.start_date.isoformat(), lv.end_date.isoformat(), lv.state, lv.reason or ""]
+            )
+        if not rows:
+            for att in (await db.execute(select(Attendance).limit(100))).scalars().all():
+                p = p_map.get(att.personnel_id)
+                if station_id and (not p or p.station_id != station_id):
+                    continue
+                st = st_map.get(p.station_id) if p else None
+                rows.append(["ATT", p.label if p else att.personnel_id, st.name_en if st else "", "ROLLCALL", att.on_date.isoformat(), att.on_date.isoformat(), "PRESENT" if att.present else "ABSENT", att.reported_from or ""])
+        return headers, rows
+
+    if code == "R5":
+        headers = ["Officer", "Station", "Rank", "Date", "SU", "Nights", "Decayed SU"]
+        rows = []
+        for sl in (await db.execute(select(StrainLedger).order_by(StrainLedger.on_date.desc()).limit(200))).scalars().all():
+            p = p_map.get(sl.personnel_id)
+            if station_id and (not p or p.station_id != station_id):
+                continue
+            st = st_map.get(p.station_id) if p else None
+            rows.append([p.label if p else sl.personnel_id, st.name_en if st else "", p.rank if p else "", sl.on_date.isoformat(), float(sl.su), int(sl.nights), float(sl.decayed)])
+        return headers, rows
+
+    if code == "R6":
+        headers = ["Officer", "Template", "Repeat Count"]
+        tpl_map = {t.id: t for t in (await db.execute(select(DutyTemplate))).scalars().all()}
+        counts: Dict[Tuple[str, str], int] = {}
+        for a, rs in (await db.execute(select(Assignment, RosterSlot).join(RosterSlot, RosterSlot.id == Assignment.slot_id).where(Assignment.voided.is_(False)))).all():
+            p = p_map.get(a.personnel_id)
+            if station_id and (not p or p.station_id != station_id):
+                continue
+            tpl = tpl_map.get(rs.template_id)
+            key = (p.label if p else a.personnel_id, tpl.code if tpl else str(rs.template_id))
+            counts[key] = counts.get(key, 0) + 1
+        rows = [[k[0], k[1], v] for k, v in sorted(counts.items(), key=lambda x: -x[1])[:100]]
+        return headers, rows
+
+    if code == "R7":
+        headers = ["Station", "Slot Key", "Template", "Dominant Gate", "Suggestions"]
+        rows = []
+        for us, rs, r in (
+            await db.execute(
+                select(UnfilledSlot, RosterSlot, Roster)
+                .join(RosterSlot, RosterSlot.id == UnfilledSlot.slot_id)
+                .join(Roster, Roster.id == RosterSlot.roster_id)
+            )
+        ).all():
+            if station_id and r.station_id != station_id:
+                continue
+            st = st_map.get(r.station_id)
+            rc = us.root_cause or {}
+            rows.append(
+                [
+                    st.name_en if st else r.station_id,
+                    rs.slot_key,
+                    rc.get("tpl_code", ""),
+                    rc.get("dominant_gate", ""),
+                    "; ".join(rc.get("suggestions", [])),
+                ]
+            )
+        return headers, rows
+
+    # R8: Manual changes & override reasons
+    headers = ["ID", "Station", "Action", "Removed", "Added", "SU Added", "SU Removed", "Reason Code", "Reason Text", "At"]
+    q = select(Override).order_by(Override.id.desc())
+    if station_id:
+        q = q.where(Override.station_id == station_id)
+    rows = []
+    for ov in (await db.execute(q)).scalars().all():
+        st = st_map.get(ov.station_id) if ov.station_id else None
+        rem_p = p_map.get(ov.removed_personnel) if ov.removed_personnel else None
+        add_p = p_map.get(ov.added_personnel) if ov.added_personnel else None
+        rows.append(
+            [
+                ov.id,
+                st.name_en if st else ov.station_id,
+                ov.action,
+                rem_p.label if rem_p else (ov.removed_personnel or ""),
+                add_p.label if add_p else (ov.added_personnel or ""),
+                float(ov.burden_su_added or 0),
+                float(ov.burden_su_removed or 0),
+                ov.reason_code,
+                ov.reason_text,
+                ov.at.isoformat() if ov.at else "",
+            ]
+        )
+    return headers, rows
+
+
+async def generate_report(
+    db: AsyncSession,
+    *,
+    code: str,
+    fmt: str,
+    by_user: str,
+    station_id: Optional[int] = None,
+) -> ReportJob:
+    """Render report R1-R8 to disk (PDF/HTML or CSV) with SHA-256 footer."""
+    code = code.upper()
+    if code not in REPORT_CATALOG:
+        raise ValueError(f"Unknown report code {code}")
+    fmt = fmt.lower()
+    if fmt not in {"pdf", "csv", "html"}:
+        fmt = "csv"
+
+    title_en, title_kn = REPORT_CATALOG[code]
+    headers, rows = await _collect_report_rows(db, code, station_id=station_id)
+    generated_at = datetime.now(timezone.utc).isoformat()
+
+    out_dir = settings.reports_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(headers)
+        writer.writerows(rows)
+        body_bytes = buf.getvalue().encode("utf-8")
+        digest = sha256_hex(body_bytes)
+        footer = f"\n# Report={code} GeneratedBy={by_user} At={generated_at} SHA256={digest}\n".encode("utf-8")
+        final_bytes = body_bytes + footer
+        file_path = out_dir / f"{code}_{stamp}.csv"
+        file_path.write_bytes(final_bytes)
+        stored_fmt = "csv"
+    else:
+        env = _get_jinja_env()
+        tpl = env.get_template("report.html")
+        pre_html = tpl.render(
+            code=code,
+            title_en=title_en,
+            title_kn=title_kn,
+            headers=headers,
+            rows=rows,
+            generated_at=generated_at,
+            generated_by=by_user,
+            sha256="PENDING",
+            station_id=station_id,
+        )
+        digest = sha256_hex(pre_html)
+        final_html = tpl.render(
+            code=code,
+            title_en=title_en,
+            title_kn=title_kn,
+            headers=headers,
+            rows=rows,
+            generated_at=generated_at,
+            generated_by=by_user,
+            sha256=digest,
+            station_id=station_id,
+        )
+        if fmt == "pdf" and _HAS_WEASYPRINT and weasyprint is not None:
+            file_path = out_dir / f"{code}_{stamp}.pdf"
+            weasyprint.HTML(string=final_html).write_pdf(str(file_path))
+            final_bytes = file_path.read_bytes()
+            stored_fmt = "pdf"
+        else:
+            # Clean HTML fallback on Windows when WeasyPrint native GTK libs are unavailable
+            file_path = out_dir / f"{code}_{stamp}.html"
+            final_bytes = final_html.encode("utf-8")
+            file_path.write_bytes(final_bytes)
+            stored_fmt = "html"
+
+    final_sha_hex = sha256_hex(final_bytes)
+    job = ReportJob(
+        code=code,
+        params={"station_id": station_id, "requested_fmt": fmt, "row_count": len(rows)},
+        fmt=stored_fmt,
+        file_path=str(file_path),
+        sha256=sha256_bytes(final_bytes),
+        sha256_hex=final_sha_hex,
+        by_user=by_user,
+        status="COMPLETED",
+        at=datetime.now(timezone.utc),
+    )
+    db.add(job)
+    await db.flush()
+    return job

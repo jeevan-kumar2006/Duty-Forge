@@ -1,0 +1,176 @@
+# Ground-truth board: ವಿನೋಬನಗರ ಪೊಲೀಸ್ ಠಾಣೆ (Vinobanagar PS), ದಿನಾಂಕ 28-07-2026 (PESITM-ps1.pdf p.6)
+station:
+  code: "VINOBANAGAR"
+  name_en: "Vinobanagar Police Station"
+  name_kn: "ವಿನೋಬನಗರ ಪೊಲೀಸ್ ಠಾಣೆ"
+  subdivision: "SHIVAMOGGA_URBAN"
+  board_date: "2026-07-28"
+
+# ಮಂಜೂರಾದ ಸಿಬ್ಬಂದಿ (Sanctioned) vs ಹಾಲಿ ಇರುವ (Actual)
+sanctioned:
+  PI: 1
+  PSI: 4
+  ASI: 6
+  HC: 13
+  PC: 25
+
+actual:
+  PI: 1
+  PSI: 3
+  ASI: 6
+  HC: 13
+  PC: 24
+
+# ದಾಖಲಾದ ಪ್ರಕರಣಗಳ ವಿವರ (Case heads)
+cases:
+  FIR: 142
+  UDR: 18
+  KP_ACT: 24
+  DP: 11
+  FA: 6
+
+# ಠಾಣಾ ಮೇಲ್ವಿಚಾರಣೆ (Supervision)
+supervision:
+  pi: "PI-01"
+  acting_psi: "PSI-1"
+  acting_note: "Station Charge: PSI-1 (IO)"
+
+# Exact Page 6 personnel belt numbers, cadre labels, pinned posts, and 28-07-2026 snapshot
+personnel:
+  # PI (1)
+  - { belt_no: "01", rank: "PI", gender: "M", cadre: "CIVIL", label: "PI-01", name_en: "Raghavendra Kulkarni", name_kn: "ರಾಘವೇಂದ್ರ ಕುಲಕರ್ಣಿ", skills: ["CRIME", "CCTNS"] }
+
+  # PSI (3 actual / 4 sanctioned -> 1 vacant)
+  - { belt_no: "PSI-1", rank: "PSI", gender: "M", cadre: "CIVIL", label: "PSI-1 (IO)", name_en: "Mahesh Gowda", name_kn: "ಮಹೇಶ್ ಗೌಡ", skills: ["CRIME", "CCTNS"] }
+  - { belt_no: "PSI-2", rank: "PSI", gender: "M", cadre: "CIVIL", label: "PSI-2 (OOD)", name_en: "Sandeep Naik", name_kn: "ಸಂದೀಪ್ ನಾಯಕ್", skills: ["CRIME"] }
+  - { belt_no: "PSI-3", rank: "PSI", gender: "M", cadre: "CIVIL", label: "PSI-3", name_en: "Prashanth Shetty", name_kn: "ಪ್ರಶಾಂತ್ ಶೆಟ್ಟಿ", skills: ["CRIME"] }
+
+  # ASI (6 actual / 6 sanctioned)
+  - { belt_no: "V", rank: "ASI", gender: "M", cadre: "CIVIL", label: "ASI(V)", name_en: "Venkatesh Murthy", name_kn: "ವೆಂಕಟೇಶ್ ಮೂರ್ತಿ", skills: ["CRIME", "CCTNS"] }
+  - { belt_no: "RD", rank: "ASI", gender: "M", cadre: "CIVIL", label: "ASI(RD)", name_en: "Ramesh Deshpande", name_kn: "ರಮೇಶ್ ದೇಶಪಾಂಡೆ", skills: ["CRIME"] }
+  - { belt_no: "M", rank: "ASI", gender: "M", cadre: "CIVIL", label: "ASI(M)", name_en: "Manjunath Bhat", name_kn: "ಮಂಜುನಾಥ್ ಭಟ್", skills: ["CCTNS"] }
+  - { belt_no: "H", rank: "ASI", gender: "F", cadre: "CIVIL", label: "WASI(H)", name_en: "Hemalatha Rao", name_kn: "ಹೇಮಲತಾ ರಾವ್", skills: ["CRIME", "CCTNS"] }
+  - { belt_no: "I", rank: "ASI", gender: "M", cadre: "CIVIL", label: "ASI(I)", name_en: "Iranna Patil", name_kn: "ಇರಣ್ಣ ಪಾಟೀಲ್", skills: ["CRIME"] }
+  - { belt_no: "R", rank: "ASI", gender: "M", cadre: "CIVIL", label: "ASI(R)", name_en: "Rajesh Hegde", name_kn: "ರಾಜೇಶ್ ಹೆಗ್ಡೆ", skills: ["CRIME"] }
+
+  # HC (13 actual / 13 sanctioned)
+  - { belt_no: "06", rank: "HC", gender: "M", cadre: "CIVIL", label: "HC-06", name_en: "Nagaraj Acharya", name_kn: "ನಾಗರಾಜ್ ಆಚಾರ್ಯ", skills: ["SW", "CCTNS", "COMPUTER"] }
+  - { belt_no: "175", rank: "HC", gender: "M", cadre: "CIVIL", label: "HC-175", name_en: "Suresh Kumar", name_kn: "ಸುರೇಶ್ ಕುಮಾರ್", skills: ["CRIME", "CCTNS"] }
+  - { belt_no: "171", rank: "HC", gender: "M", cadre: "CIVIL", label: "HC-171", name_en: "Basavaraj Naik", name_kn: "ಬಸವರಾಜ್ ನಾಯಕ್", skills: ["CRIME"] }
+  - { belt_no: "316", rank: "HC", gender: "M", cadre: "CIVIL", label: "HC-316", name_en: "Chandrashekar B", name_kn: "ಚಂದ್ರಶೇಖರ್ ಬಿ", skills: ["CCTNS"] }
+  - { belt_no: "368", rank: "HC", gender: "M", cadre: "CIVIL", label: "HC-368", name_en: "Girish Kamath", name_kn: "ಗಿರೀಶ್ ಕಾಮತ್", skills: ["CRIME", "DRIVER"] }
+  - { belt_no: "409", rank: "HC", gender: "M", cadre: "CIVIL", label: "HC-409", name_en: "Deepak Poojary", name_kn: "ದೀಪಕ್ ಪೂಜಾರಿ", skills: ["DRIVER"] }
+  - { belt_no: "190", rank: "HC", gender: "M", cadre: "CIVIL", label: "HC-190", name_en: "Shankar Reddy", name_kn: "ಶಂಕರ್ ರೆಡ್ಡಿ", skills: ["CRIME"] }
+  - { belt_no: "431", rank: "HC", gender: "M", cadre: "CIVIL", label: "CHC-431", name_en: "Ravindra Joshi", name_kn: "ರವೀಂದ್ರ ಜೋಶಿ", skills: ["LO", "CCTNS"] }
+  - { belt_no: "472", rank: "HC", gender: "M", cadre: "CIVIL", label: "CHC-472", name_en: "Ashok Kulkarni", name_kn: "ಅಶೋಕ್ ಕುಲಕರ್ಣಿ", skills: ["SB", "CCTNS"] }
+  - { belt_no: "120", rank: "HC", gender: "M", cadre: "CIVIL", label: "CHC-120", name_en: "Mohan Nayak", name_kn: "ಮೋಹನ್ ನಾಯಕ್", skills: ["LO", "DRIVER"] }
+  - { belt_no: "31", rank: "HC", gender: "F", cadre: "CIVIL", label: "WHC-31", name_en: "Kavitha Shenoy", name_kn: "ಕವಿತಾ ಶೆಣೈ", skills: ["COMPUTER", "CCTNS"] }
+  - { belt_no: "159", rank: "HC", gender: "F", cadre: "CIVIL", label: "WHC-159", name_en: "Sunitha Pai", name_kn: "ಸುನೀತಾ ಪೈ", skills: ["LO", "CCTNS"] }
+  - { belt_no: "254", rank: "HC", gender: "F", cadre: "CIVIL", label: "WHC-254", name_en: "Padma Rao", name_kn: "ಪದ್ಮಾ ರಾವ್", skills: ["LO", "CCTNS"] }
+
+  # PC (24 actual / 25 sanctioned -> 1 vacant)
+  - { belt_no: "1074", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1074", name_en: "Vinay Gowda", name_kn: "ವಿನಯ್ ಗೌಡ", skills: ["CRIME", "CCTNS"] }
+  - { belt_no: "1129", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1129", name_en: "Kiran Shetty", name_kn: "ಕಿರಣ್ ಶೆಟ್ಟಿ", skills: ["DRIVER"] }
+  - { belt_no: "1266", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1266", name_en: "Harish Nair", name_kn: "ಹರೀಶ್ ನಾಯರ್", skills: ["SW", "COMPUTER", "CCTNS"] }
+  - { belt_no: "1438", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1438", name_en: "Chethan Kumar", name_kn: "ಚೇತನ್ ಕುಮಾರ್", skills: ["CCTNS"] }
+  - { belt_no: "1543", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1543", name_en: "Santosh Naik", name_kn: "ಸಂತೋಷ್ ನಾಯಕ್", skills: ["CRIME"] }
+  - { belt_no: "1611", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1611", name_en: "Naveen Bhandari", name_kn: "ನವೀನ್ ಭಂಡಾರಿ", skills: ["DRIVER"] }
+  - { belt_no: "1704", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1704", name_en: "Arun Poojary", name_kn: "ಅರುಣ್ ಪೂಜಾರಿ", skills: ["CCTNS"] }
+  - { belt_no: "1582", rank: "PC", gender: "F", cadre: "CIVIL", label: "WPC-1582", name_en: "Anitha Hegde", name_kn: "ಅನಿತಾ ಹೆಗ್ಡೆ", skills: ["CCTNS"] }
+  - { belt_no: "1808", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1808", name_en: "Sharath Gowda", name_kn: "ಶರತ್ ಗೌಡ", skills: ["DRIVER"] }
+  - { belt_no: "1141", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1141", name_en: "Rakesh Patil", name_kn: "ರಾಕೇಶ್ ಪಾಟೀಲ್", skills: [] }
+  - { belt_no: "1213", rank: "PC", gender: "M", cadre: "CIVIL", label: "CPC-1213", name_en: "Dinesh Acharya", name_kn: "ದಿನೇಶ್ ಆಚಾರ್ಯ", skills: [] }
+  - { belt_no: "1729", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1729", name_en: "Umesh Naik", name_kn: "ಉಮೇಶ್ ನಾಯಕ್", skills: ["DRIVER"] }
+  - { belt_no: "1871", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1871", name_en: "Pavan Kulkarni", name_kn: "ಪವನ್ ಕುಲಕರ್ಣಿ", skills: ["DRIVER"] }
+  - { belt_no: "1133", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1133", name_en: "Darshan Bhat", name_kn: "ದರ್ಶನ್ ಭಟ್", skills: ["CRIME"] }
+  - { belt_no: "1823", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1823", name_en: "Lokesh Murthy", name_kn: "ಲೋಕೇಶ್ ಮೂರ್ತಿ", skills: [] }
+  - { belt_no: "1154", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1154", name_en: "Manoj Kumar", name_kn: "ಮನೋಜ್ ಕುಮಾರ್", skills: [] }
+  - { belt_no: "1185", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1185", name_en: "Yogesh Gowda", name_kn: "ಯೋಗೇಶ್ ಗೌಡ", skills: [] }
+  - { belt_no: "1170", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1170", name_en: "Sagar Shetty", name_kn: "ಸಾಗರ್ ಶೆಟ್ಟಿ", skills: [] }
+  - { belt_no: "1556", rank: "PC", gender: "M", cadre: "CIVIL", label: "CPC-1556", name_en: "Karthik Rao", name_kn: "ಕಾರ್ತಿಕ್ ರಾವ್", skills: ["CRIME"] }
+  - { belt_no: "1073", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1073", name_en: "Pradeep Naik", name_kn: "ಪ್ರದೀಪ್ ನಾಯಕ್", skills: ["CRIME"] }
+  - { belt_no: "1820", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1820", name_en: "Siddharth Patil", name_kn: "ಸಿದ್ಧಾರ್ಥ್ ಪಾಟೀಲ್", skills: [] }
+  - { belt_no: "1174", rank: "PC", gender: "M", cadre: "CIVIL", label: "PC-1174", name_en: "Varun Deshpande", name_kn: "ವರುಣ್ ದೇಶಪಾಂಡೆ", skills: ["CRIME"] }
+  - { belt_no: "1857", rank: "PC", gender: "F", cadre: "CIVIL", label: "WPC-1857", name_en: "Rekha Nair", name_kn: "ರೇಖಾ ನಾಯರ್", skills: [] }
+  - { belt_no: "1891", rank: "PC", gender: "F", cadre: "CIVIL", label: "WPC-1891", name_en: "Meghana Joshi", name_kn: "ಮೇಘನಾ ಜೋಶಿ", skills: [] }
+  # Note: WPC-1824 appears in p.6 Day Duty; we keep exact PC actual=24 below
+
+# Auxiliary Home Guard pool (excluded from sanctioned/actual strength)
+auxiliary_hg:
+  - { belt_no: "196", rank: "HG", gender: "M", cadre: "AUX", label: "HG-196", name_en: "Hemanth HG", name_kn: "ಹೇಮಂತ್ ಎಚ್‌ಜಿ" }
+  - { belt_no: "62", rank: "HG", gender: "M", cadre: "AUX", label: "HG-62", name_en: "Raju HG", name_kn: "ರಾಜು ಎಚ್‌ಜಿ" }
+  - { belt_no: "177", rank: "HG", gender: "M", cadre: "AUX", label: "HG-177", name_en: "Sathish HG", name_kn: "ಸತೀಶ್ ಎಚ್‌ಜಿ" }
+  - { belt_no: "220", rank: "HG", gender: "M", cadre: "AUX", label: "HG-220", name_en: "Kumar HG", name_kn: "ಕುಮಾರ್ ಎಚ್‌ಜಿ" }
+  - { belt_no: "109", rank: "HG", gender: "F", cadre: "AUX", label: "WHG-109", name_en: "Shwetha WHG", name_kn: "ಶ್ವೇತಾ ಡಬ್ಲ್ಯುಎಚ್‌ಜಿ" }
+
+# Pinned continuity posts (Pass 1)
+pins:
+  SW_ASW: ["HC:06", "PC:1266"]
+  SB: ["HC:472"]
+  COMPUTER: ["HC:31"]
+  LO_ASST: ["HC:120", "HC:431", "HC:159", "HC:254"]
+
+# Page 6 snapshot status periods on 2026-07-28
+statuses:
+  - { ref: "HC:190", status: "W_OFF", location: "Station", out_station: false }
+  - { ref: "PC:1808", status: "W_OFF", location: "Station", out_station: false }
+  - { ref: "PC:1141", status: "W_OFF", location: "Station", out_station: false }
+  - { ref: "PC:1213", status: "ABSENT", location: "Unreported", out_station: false }
+  - { ref: "PSI:PSI-2", status: "OOD", location: "District HQ", out_station: true }
+  - { ref: "PC:1170", status: "SPL_DUTY", location: "JNPS", out_station: false }
+  - { ref: "ASI:I", status: "TRAINING", location: "Kadooru", out_station: true }
+  - { ref: "ASI:R", status: "POST_NIGHT_REST", location: "Due from night", out_station: false }
+  - { ref: "PC:1556", status: "DUE_FROM_LEAVE", location: "Due fm Com/L", out_station: false }
+  - { ref: "PC:1073", status: "SPL_DUTY", location: "Kundapura", out_station: true }
+  - { ref: "PC:1820", status: "SPL_DUTY", location: "Kundapura", out_station: true }
+
+# Page 6 roll-call pool (ಹಾಜರಾತಿಗೆ ಹಾಜರಾಗಬೇಕಾದವರು)
+rollcall_pool:
+  - "ASI:V"
+  - "ASI:RD"
+  - "HC:06"
+  - "HC:175"
+  - "HC:431"
+  - "HC:472"
+  - "HC:31"
+  - "HC:159"
+  - "HC:254"
+  - "PC:1074"
+  - "PC:1129"
+  - "PC:1266"
+  - "PC:1438"
+  - "PC:1543"
+  - "PC:1611"
+  - "PC:1704"
+  - "PC:1582"
+
+# Observed Page 6 board drifts D1-D4 (twin MUST flag, not silently fix)
+drifts:
+  - code: "D1"
+    kind: "MISSING"
+    ref: "PSI:PSI-3"
+    detail:
+      message_en: "PSI: actual 3, OOD 1, present 1 -> 1 PSI unaccounted"
+      message_kn: "PSI: ಹಾಲಿ 3, OOD 1, ಪ್ರಸ್ತುತ 1 -> 1 PSI ಲೆಕ್ಕಕ್ಕೆ ಸಿಕ್ಕಿಲ್ಲ"
+      rule: "missing bucket"
+  - code: "D2"
+    kind: "DOUBLE"
+    ref: "HC:120"
+    detail:
+      message_en: "HC-120 on G/M Beat (night) and CHC-120 LO Asst simultaneously"
+      message_kn: "HC-120 ರಾತ್ರಿ G/M ಬೀಟ್ ಹಾಗೂ LO ಸಹಾಯಕ ಎರಡಕ್ಕೂ ನೇಮಕಗೊಂಡಿದ್ದಾರೆ"
+      rule: "double-booked -> requires dual_charge flag"
+  - code: "D3"
+    kind: "UNRECORDED_TRANSITION"
+    ref: "PC:1556"
+    detail:
+      message_en: "CPC-1556 marked Due fm Com/L and also assigned Crime Duty"
+      message_kn: "CPC-1556 ರಜೆಯಿಂದ ಮರಳಿದವರು ಮತ್ತು ಅಪರಾಧ ಕರ್ತವ್ಯಕ್ಕೆ ನೇಮಕ"
+      rule: "status transition DUE_FROM_LEAVE->ACTIVE must be recorded at roll-call"
+  - code: "D4"
+    kind: "NOT_IN_ROLLCALL"
+    ref: "HC:171"
+    detail:
+      message_en: "HC-171 (and PC-1174) assigned day duty but absent from roll-call list"
+      message_kn: "HC-171 (ಮತ್ತು PC-1174) ಹಗಲು ಕರ್ತವ್ಯಕ್ಕೆ ನೇಮಕ, ಆದರೆ ಹಾಜರಾತಿ ಪಟ್ಟಿಯಲ್ಲಿಲ್ಲ"
+      rule: "assignment not in roll-call pool"

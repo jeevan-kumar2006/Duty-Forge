@@ -1,0 +1,55 @@
+# 4-station synthetic district config matching docs/implementation_plan.md §8
+district:
+  name_en: "Shivamogga District"
+  name_kn: "ಶಿವಮೊಗ್ಗ ಜಿಲ್ಲೆ"
+
+subdivisions:
+  - code: "SHIVAMOGGA_URBAN"
+    name_en: "Shivamogga Urban Sub-Division"
+    name_kn: "ಶಿವಮೊಗ್ಗ ನಗರ ಉಪ-ವಿಭಾಗ"
+  - code: "SHIVAMOGGA_RURAL"
+    name_en: "Shivamogga Rural Sub-Division"
+    name_kn: "ಶಿವಮೊಗ್ಗ ಗ್ರಾಮಾಂತರ ಉಪ-ವಿಭಾಗ"
+
+stations:
+  - code: "DODDAPETE"
+    name_en: "Doddapete Police Station"
+    name_kn: "ದೊಡ್ಡಪೇಟೆ ಪೊಲೀಸ್ ಠಾಣೆ"
+    subdivision: "SHIVAMOGGA_URBAN"
+    sanctioned: { PI: 1, PSI: 3, ASI: 5, HC: 12, PC: 22 }
+    actual:     { PI: 1, PSI: 3, ASI: 5, HC: 12, PC: 22 }
+    hg_count: 6
+    scenario: "SURPLUS_DONOR"
+    leave_count: 0
+    training_count: 0
+
+  - code: "KOTE"
+    name_en: "Kote Police Station"
+    name_kn: "ಕೋಟೆ ಪೊಲೀಸ್ ಠಾಣೆ"
+    subdivision: "SHIVAMOGGA_URBAN"
+    sanctioned: { PI: 1, PSI: 4, ASI: 6, HC: 14, PC: 28 }
+    actual:     { PI: 1, PSI: 2, ASI: 4, HC: 9, PC: 15 }
+    hg_count: 2
+    scenario: "SHORTAGE"
+    leave_count: 2
+    training_count: 1
+
+  - code: "TUNGA_NAGAR"
+    name_en: "Tunga Nagar Police Station"
+    name_kn: "ತುಂಗಾನಗರ ಪೊಲೀಸ್ ಠಾಣೆ"
+    subdivision: "SHIVAMOGGA_RURAL"
+    sanctioned: { PI: 1, PSI: 3, ASI: 6, HC: 12, PC: 24 }
+    actual:     { PI: 1, PSI: 3, ASI: 6, HC: 12, PC: 23 }
+    hg_count: 4
+    scenario: "FORENSICS_ANOMALY"
+    leave_count: 1
+    training_count: 0
+    anomaly:
+      favored_belt: "2207"
+      burdened_belt: "2231"
+      removals: 11
+      vague_reasons:
+        - "as per order given verbally"
+        - "admin reason requested today"
+        - "as per order from office"
+        - "routine admin adjustment done"

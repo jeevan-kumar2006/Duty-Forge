@@ -1,0 +1,27 @@
+[importlinter]
+root_packages =
+    engine
+include_external_packages = True
+
+[importlinter:contract:engine-purity]
+name = Pure roster engine must not import DB, HTTP, or framework libraries
+type = forbidden
+source_modules =
+    engine
+forbidden_modules =
+    sqlalchemy
+    fastapi
+    httpx
+    starlette
+    psycopg
+    psycopg2
+    asyncpg
+    alembic
+    pydantic
+    aiosqlite
+    sqlite3
+    weasyprint
+    jinja2
+    uvicorn
+    requests
+    urllib3

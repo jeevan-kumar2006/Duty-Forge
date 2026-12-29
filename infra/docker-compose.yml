@@ -1,0 +1,84 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: dutyforge-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-duty_forge}
+      POSTGRES_USER: ${POSTGRES_USER:-duty_forge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-duty_forge_dev_change_me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-pg.sql:/docker-entrypoint-initdb.d/01-extensions.sql:ro
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-duty_forge} -d ${POSTGRES_DB:-duty_forge}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=test ! -f /backups/wal/%f && cp %p /backups/wal/%f
+      - -c
+      - max_wal_senders=3
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.api
+    container_name: dutyforge-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://duty_forge:duty_forge_dev_change_me@db:5432/duty_forge}
+      JWT_SECRET: ${JWT_SECRET:-change-this-secret-in-production-min-32-chars-2026}
+      PII_ENC_KEY: ${PII_ENC_KEY:-change-this-pii-key-in-production-2026}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://localhost,http://localhost:5173}
+      ENVIRONMENT: production
+    volumes:
+      - reports_data:/app/reports_out
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.web
+    container_name: dutyforge-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    expose:
+      - "80"
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: dutyforge-nginx
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+
+volumes:
+  pgdata:
+  reports_data:
