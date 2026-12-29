@@ -114,6 +114,28 @@ class DutyRequirementIn(BaseModel):
     dow: List[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])
     headcount: int = Field(default=1, ge=1, le=20)
     priority: int = 50
+    location: Optional[str] = None
+    rank_mix: Optional[List[str]] = None
+    skill_overrides: Optional[List[str]] = None
+    holidays: Optional[List[str]] = None
+
+
+class DutyRequirementUpdate(BaseModel):
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    dow: Optional[List[int]] = None
+    headcount: Optional[int] = Field(default=None, ge=1, le=20)
+    priority: Optional[int] = None
+    location: Optional[str] = None
+    rank_mix: Optional[List[str]] = None
+    skill_overrides: Optional[List[str]] = None
+    holidays: Optional[List[str]] = None
+    cancelled: Optional[bool] = None
+
+
+class DutyRequirementDuplicate(BaseModel):
+    start_date: date
+    end_date: date
 
 
 class RosterGenerateRequest(BaseModel):

@@ -94,5 +94,7 @@
   .print-board td {
     border: 1px solid #1e293b !important;
     padding: 2px 4px !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
   }
 }

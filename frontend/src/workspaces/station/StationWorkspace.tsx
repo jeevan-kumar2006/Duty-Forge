@@ -55,7 +55,9 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
   const { lang, t } = useI18n();
   const { user } = useAuth();
   const [tab, setTab] = useState<Tab>(initialTab);
-  const [date, setDate] = useState('2026-07-28');
+  const [date, setDate] = useState(() =>
+    new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+  );
   const [board, setBoard] = useState<StationBoard | null>(null);
   const [personnel, setPersonnel] = useState<Personnel[]>([]);
   const [broadcasts, setBroadcasts] = useState<BroadcastItem[]>([]);

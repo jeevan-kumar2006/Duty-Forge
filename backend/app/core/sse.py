@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator, Dict, Optional, Set
+from typing import Any, AsyncGenerator, Deque, Dict, Optional, Set
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +36,8 @@ class SSEHub:
     def __init__(self) -> None:
         self._subscribers: Set[Subscription] = set()
         self._lock = asyncio.Lock()
+        self._seq: int = 0
+        self._history: Deque[Dict[str, Any]] = deque(maxlen=500)
 
     async def subscribe(
         self,
@@ -61,14 +64,18 @@ class SSEHub:
         topic: str,
         payload: Dict[str, Any],
         station_id: Optional[int] = None,
-    ) -> None:
-        event = {
-            "topic": topic,
-            "station_id": station_id,
-            "at": datetime.now(timezone.utc).isoformat(),
-            "payload": payload,
-        }
+    ) -> int:
         async with self._lock:
+            self._seq += 1
+            event_id = self._seq
+            event = {
+                "id": event_id,
+                "topic": topic,
+                "station_id": station_id,
+                "at": datetime.now(timezone.utc).isoformat(),
+                "payload": payload,
+            }
+            self._history.append(event)
             subs = list(self._subscribers)
         for q, topics, allowed_stations in subs:
             if topics is not None and topic not in topics:
@@ -79,23 +86,49 @@ class SSEHub:
                 q.put_nowait(event)
             except asyncio.QueueFull:
                 logger.warning("SSE queue full; dropping event %s", topic)
+        return event_id
+
+    async def replay_since(
+        self,
+        since_id: int,
+        topics: Optional[Set[str]] = None,
+        station_ids: Optional[Set[int]] = None,
+    ) -> list[Dict[str, Any]]:
+        async with self._lock:
+            hist = list(self._history)
+        out: list[Dict[str, Any]] = []
+        for ev in hist:
+            if int(ev.get("id", 0)) <= since_id:
+                continue
+            if topics is not None and ev["topic"] not in topics:
+                continue
+            st_id = ev.get("station_id")
+            if station_ids is not None and st_id is not None and st_id not in station_ids:
+                continue
+            out.append(ev)
+        return out
 
     async def stream(
         self,
         topics: Optional[Set[str]] = None,
         station_ids: Optional[Set[int]] = None,
         heartbeat_seconds: int = 15,
+        since_id: Optional[int] = None,
     ) -> AsyncGenerator[str, None]:
         entry = await self.subscribe(topics=topics, station_ids=station_ids)
         q, subscribed_topics, _ = entry
         try:
             # Initial hello frame
             advertised = VALID_TOPICS if subscribed_topics is None else subscribed_topics
-            yield f"event: connected\ndata: {json.dumps({'ok': True, 'topics': sorted(advertised)})}\n\n"
+            yield f"event: connected\ndata: {json.dumps({'ok': True, 'topics': sorted(advertised), 'last_id': self._seq})}\n\n"
+            if since_id is not None and since_id >= 0:
+                missed = await self.replay_since(since_id, topics=topics, station_ids=station_ids)
+                for ev in missed:
+                    yield f"event: {ev['topic']}\nid: {ev['id']}\ndata: {json.dumps(ev, default=str)}\n\n"
             while True:
                 try:
                     event = await asyncio.wait_for(q.get(), timeout=heartbeat_seconds)
-                    yield f"event: {event['topic']}\ndata: {json.dumps(event, default=str)}\n\n"
+                    yield f"event: {event['topic']}\nid: {event['id']}\ndata: {json.dumps(event, default=str)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
         finally:

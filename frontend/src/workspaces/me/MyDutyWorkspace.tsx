@@ -88,7 +88,22 @@ export const MyDutyWorkspace: React.FC = () => {
 
   useEffect(() => {
     loadAll();
+    const onRefresh = () => { void loadAll(); };
+    window.addEventListener('df:refresh', onRefresh);
+    return () => window.removeEventListener('df:refresh', onRefresh);
   }, [loadAll]);
+
+  const handleAcknowledgeDuty = async (dutyId: string) => {
+    try {
+      const res = await api.acknowledgeDuty(dutyId);
+      setDuties((prev) =>
+        prev.map((d) => (d.id === dutyId ? { ...d, acknowledged_at: res.acknowledged_at } : d)),
+      );
+      flash('ok', 'Duty assignment acknowledged.');
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to acknowledge duty.');
+    }
+  };
 
   const handleApplyLeave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -197,7 +212,7 @@ export const MyDutyWorkspace: React.FC = () => {
                   <div className={`text-xs mt-1 tabular-nums ${d.shift === 'NIGHT' ? 'text-navy-200' : 'text-slate-600'}`}>
                     {d.start_t} – {d.end_t} • {d.location}
                   </div>
-                  <div className="mt-3 pt-2 border-t border-slate-200/30 flex items-center justify-between text-xs">
+                  <div className="mt-3 pt-2 border-t border-slate-200/30 flex items-center justify-between gap-2 text-xs">
                     {d.partner_label ? (
                       <span className={`inline-flex items-center gap-1 font-medium ${d.shift === 'NIGHT' ? 'text-brass-300' : 'text-navy-800'}`}>
                         <Users className="w-3.5 h-3.5" />
@@ -206,7 +221,16 @@ export const MyDutyWorkspace: React.FC = () => {
                     ) : (
                       <span className="opacity-70">Solo / Station Duty</span>
                     )}
-                    <span className="font-mono font-semibold tabular-nums">{d.strain_su.toFixed(1)} load</span>
+                    <div className="flex items-center gap-2">
+                      {d.acknowledged_at ? (
+                        <Badge tone="success">Acknowledged</Badge>
+                      ) : (
+                        <Button size="sm" variant="primary" onClick={() => handleAcknowledgeDuty(d.id)}>
+                          Acknowledge
+                        </Button>
+                      )}
+                      <span className="font-mono font-semibold tabular-nums">{d.strain_su.toFixed(1)} load</span>
+                    </div>
                   </div>
                 </div>
               ))}

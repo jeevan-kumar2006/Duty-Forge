@@ -25,6 +25,11 @@ class UserInfo(BaseModel):
     subdivision_ids: List[int] = Field(default_factory=list)
     district_ids: List[int] = Field(default_factory=list)
     acting_for: Optional[str] = None
+    acting_for_name: Optional[str] = None
+    acting_station_ids: List[int] = Field(default_factory=list)
+    acting_until: Optional[str] = None
+    home_workspace: str = "me"
+    capabilities: List[str] = Field(default_factory=list)
 
 
 class TokenResponse(BaseModel):

@@ -21,6 +21,7 @@ import type {
   CandidateOption,
   LeaveRequest,
   DutyTemplate,
+  DutyRequirement,
   ContinuityPin,
   RuleConfig,
   Station,
@@ -30,7 +31,17 @@ import { useI18n } from '../../i18n';
 import { Badge, Button, Card, Drawer, Modal, StatTile } from '../../components/ui';
 import { DeploymentDonut, GiniIndicator, UnfilledFunnelChart } from '../../components/Charts';
 
-type Tab = 'overview' | 'roster' | 'unfilled' | 'approvals' | 'leaves' | 'settings';
+type Tab = 'overview' | 'requirements' | 'roster' | 'unfilled' | 'approvals' | 'leaves' | 'settings';
+
+function todayIst(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function addDaysIso(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 interface CommandWorkspaceProps {
   stationId: number;
@@ -48,7 +59,19 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
   const [roster, setRoster] = useState<Roster | null>(null);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [templates, setTemplates] = useState<DutyTemplate[]>([]);
+  const [requirements, setRequirements] = useState<DutyRequirement[]>([]);
   const [pins, setPins] = useState<ContinuityPin[]>([]);
+  const [period, setPeriod] = useState<Roster['period']>('WEEKLY');
+  const [startDate, setStartDate] = useState<string>(() => todayIst());
+  const [emptyReqError, setEmptyReqError] = useState<string | null>(null);
+  const [reqForm, setReqForm] = useState({
+    template_id: 0,
+    start_date: todayIst(),
+    end_date: addDaysIso(todayIst(), 6),
+    headcount: 1,
+    priority: 60,
+    location: '',
+  });
   const [generating, setGenerating] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -77,16 +100,21 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
 
   const loadAll = useCallback(async () => {
     try {
-      const [r, lv, tpl, pn] = await Promise.all([
+      const [r, lv, tpl, reqs, pn] = await Promise.all([
         api.getLatestRoster(stationId).catch(() => null),
         api.getLeaves().catch(() => []),
         api.getTemplates(stationId).catch(() => []),
+        api.getRequirements(stationId).catch(() => []),
         api.getPins(stationId).catch(() => []),
       ]);
       setRoster(r);
       setLeaves(lv);
       setTemplates(tpl);
+      setRequirements(reqs);
       setPins(pn);
+      if (tpl.length > 0) {
+        setReqForm((f) => (f.template_id ? f : { ...f, template_id: tpl[0].id }));
+      }
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Failed to load command data');
     }
@@ -102,12 +130,74 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
 
   const handleGenerate = async () => {
     setGenerating(true);
+    setEmptyReqError(null);
     try {
-      const r = await api.generateRoster(stationId, '2026-07-28');
+      const r = await api.generateRoster(stationId, startDate, period);
       setRoster(r);
-      flash('ok', `Weekly roster v${r.version} generated.`);
+      flash('ok', `${period} roster v${r.version} generated (${r.start_date} → ${r.end_date}).`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        const d = err.detail && typeof err.detail === 'object' ? (err.detail as Record<string, unknown>).detail : null;
+        if (d && typeof d === 'object' && (d as Record<string, unknown>).action === 'ADD_REQUIREMENTS') {
+          setEmptyReqError(err.message);
+          return;
+        }
+      }
+      flash('err', err instanceof Error ? err.message : 'Unable to generate roster. Check backend connection and retry.');
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleCreateRequirement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reqForm.template_id) return;
+    try {
+      await api.createRequirement({
+        station_id: stationId,
+        template_id: reqForm.template_id,
+        start_date: reqForm.start_date,
+        end_date: reqForm.end_date,
+        headcount: reqForm.headcount,
+        priority: reqForm.priority,
+        location: reqForm.location.trim() || undefined,
+      });
+      setEmptyReqError(null);
+      await loadAll();
+      flash('ok', 'Duty requirement saved.');
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to save requirement.');
+    }
+  };
+
+  const handleDuplicateRequirement = async (req: DutyRequirement) => {
+    try {
+      await api.duplicateRequirement(req.id, addDaysIso(req.end_date, 1), addDaysIso(req.end_date, 7));
+      await loadAll();
+      flash('ok', 'Requirement duplicated for the following week.');
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to duplicate requirement.');
+    }
+  };
+
+  const handleCancelRequirement = async (reqId: number) => {
+    try {
+      await api.cancelRequirement(reqId);
+      await loadAll();
+      flash('ok', 'Requirement cancelled.');
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to cancel requirement.');
+    }
+  };
+
+  const handleReviseRoster = async () => {
+    if (!roster) return;
+    try {
+      const rev = await api.reviseRoster(roster.id, 'Revision created for schedule updates');
+      setRoster(rev);
+      flash('ok', `Created editable revision #${rev.id} (v${rev.version}).`);
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to create roster revision.');
     }
   };
 
@@ -116,9 +206,17 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     setOverrideError(null);
     setForceSoft(false);
     setReasonText('');
-    const list = await api.getSlotCandidates(a.slot_id);
-    setCandidates(list);
-    setChosenCandId(list[0]?.personnel_id ?? '');
+    setCandidates([]);
+    try {
+      const list = await api.getSlotCandidates(a.slot_id);
+      setCandidates(list);
+      setChosenCandId(list.find((c) => c.eligible)?.personnel_id ?? list[0]?.personnel_id ?? '');
+    } catch (err) {
+      setOverrideError({
+        msg: err instanceof Error ? err.message : 'Unable to load replacement candidates.',
+        hard: false,
+      });
+    }
   };
 
   const chosenCand = candidates.find((c) => c.personnel_id === chosenCandId);
@@ -163,6 +261,11 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     } catch (err) {
       if (err instanceof ApiError) {
         setOverrideError({ msg: err.message, hard: err.isSoftRule === false });
+      } else {
+        setOverrideError({
+          msg: err instanceof Error ? err.message : 'Save failed. Your input has been preserved—please retry.',
+          hard: false,
+        });
       }
     }
   };
@@ -174,7 +277,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       setRoster(updated);
       flash('ok', `Roster status updated to ${updated.state} (v${updated.version}).`);
     } catch (err) {
-      if (err instanceof ApiError) flash('err', err.message);
+      flash('err', err instanceof Error ? err.message : 'Unable to update roster state.');
     }
   };
 
@@ -195,16 +298,27 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     flash('ok', `Station duty rules saved (v${updated.rule_config_version}).`);
   };
 
-  // Group assignments into duty × day matrix
+  // Group assignments into duty × day matrix, keeping an array per shift & date so every team member renders
   const matrix = useMemo(() => {
-    if (!roster) return { dates: [] as string[], rows: [] as { tplCode: string; tplName: string; shift: string; cells: Record<string, RosterAssignment> }[] };
+    if (!roster) {
+      return {
+        dates: [] as string[],
+        rows: [] as { tplCode: string; tplName: string; shift: string; cells: Record<string, RosterAssignment[]> }[],
+      };
+    }
     const dates = Array.from(new Set(roster.assignments.map((a) => a.date))).sort();
-    const rowMap = new Map<string, { tplCode: string; tplName: string; shift: string; cells: Record<string, RosterAssignment> }>();
+    const rowMap = new Map<
+      string,
+      { tplCode: string; tplName: string; shift: string; cells: Record<string, RosterAssignment[]> }
+    >();
     for (const a of roster.assignments) {
-      if (!rowMap.has(a.tpl_code)) {
-        rowMap.set(a.tpl_code, { tplCode: a.tpl_code, tplName: a.tpl_name, shift: a.shift, cells: {} });
+      const rowKey = `${a.tpl_code}:${a.shift}`;
+      if (!rowMap.has(rowKey)) {
+        rowMap.set(rowKey, { tplCode: a.tpl_code, tplName: a.tpl_name, shift: a.shift, cells: {} });
       }
-      rowMap.get(a.tpl_code)!.cells[a.date] = a;
+      const bucket = rowMap.get(rowKey)!.cells[a.date] ?? [];
+      bucket.push(a);
+      rowMap.get(rowKey)!.cells[a.date] = bucket;
     }
     return { dates, rows: Array.from(rowMap.values()) };
   }, [roster]);
@@ -235,6 +349,12 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
 
   const tabs: { key: Tab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { key: 'overview', label: t('nav.overview'), icon: <BarChart3 className="w-3.5 h-3.5" /> },
+    {
+      key: 'requirements',
+      label: 'Requirements',
+      icon: <Edit3 className="w-3.5 h-3.5" />,
+      badge: requirements.length || undefined,
+    },
     { key: 'roster', label: t('nav.roster'), icon: <Layers className="w-3.5 h-3.5" /> },
     {
       key: 'unfilled',
@@ -294,16 +414,190 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="date"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            aria-label="Roster start date"
+            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-navy-900"
+          />
+          <select
+            value={period}
+            onChange={(e) => setPeriod(e.target.value as Roster['period'])}
+            aria-label="Roster period"
+            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-navy-900"
+          >
+            <option value="DAILY">Daily</option>
+            <option value="WEEKLY">Weekly</option>
+            <option value="MONTHLY">Monthly</option>
+          </select>
           <Button size="sm" onClick={onOpenBoard}>
             ಬಲಾಬಲ Board
           </Button>
+          {roster?.state === 'PUBLISHED' && (
+            <Button size="sm" variant="secondary" onClick={handleReviseRoster}>
+              Revise Published
+            </Button>
+          )}
           <Button variant="primary" size="sm" onClick={handleGenerate} disabled={generating}>
             <Play className="w-3.5 h-3.5" />
             {generating ? t('command.generating') : t('command.generateRoster')}
           </Button>
         </div>
       </div>
+
+      {/* Empty Requirements Rejection Banner with Add Requirements CTA */}
+      {emptyReqError && (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+          <span>{emptyReqError}</span>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              setReqForm((f) => ({
+                ...f,
+                start_date: startDate,
+                end_date: addDaysIso(startDate, period === 'DAILY' ? 0 : period === 'MONTHLY' ? 29 : 6),
+              }));
+              setTab('requirements');
+            }}
+          >
+            Add Requirements
+          </Button>
+        </div>
+      )}
+
+      {/* Requirements Management Tab */}
+      {tab === 'requirements' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-5">
+            <Card title="Add Duty Requirement" subtitle="Define shift, dates, headcount, location, and priority (IST dates stored in UTC).">
+              <form onSubmit={handleCreateRequirement} className="space-y-3 text-xs">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Duty Template</label>
+                  <select
+                    value={reqForm.template_id}
+                    onChange={(e) => setReqForm((f) => ({ ...f, template_id: Number(e.target.value) }))}
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+                    required
+                  >
+                    {templates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name_en} ({tpl.code} • {tpl.is_night ? 'Night' : 'Day'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Start Date</label>
+                    <input
+                      type="date"
+                      value={reqForm.start_date}
+                      onChange={(e) => setReqForm((f) => ({ ...f, start_date: e.target.value }))}
+                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">End Date</label>
+                    <input
+                      type="date"
+                      value={reqForm.end_date}
+                      onChange={(e) => setReqForm((f) => ({ ...f, end_date: e.target.value }))}
+                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Headcount</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={reqForm.headcount}
+                      onChange={(e) => setReqForm((f) => ({ ...f, headcount: Number(e.target.value) }))}
+                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Priority</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={reqForm.priority}
+                      onChange={(e) => setReqForm((f) => ({ ...f, priority: Number(e.target.value) }))}
+                      className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Location / Post Note</label>
+                  <input
+                    type="text"
+                    value={reqForm.location}
+                    onChange={(e) => setReqForm((f) => ({ ...f, location: e.target.value }))}
+                    placeholder="e.g. Station Main Gate / Sector 2"
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                  />
+                </div>
+                <Button type="submit" variant="primary" className="w-full">
+                  Save Requirement
+                </Button>
+              </form>
+            </Card>
+          </div>
+          <div className="lg:col-span-7">
+            <Card title="Active Station Requirements" bodyClassName="p-0">
+              {requirements.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  No active requirements found for this station. Add one on the left before generating a roster.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-3">Duty</th>
+                        <th className="py-2 px-3">Dates</th>
+                        <th className="py-2 px-3 text-right">Headcount</th>
+                        <th className="py-2 px-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {requirements.map((req) => (
+                        <tr key={req.id} className="hover:bg-slate-50">
+                          <td className="py-2 px-3">
+                            <div className="font-bold text-navy-900">{req.template_name_en ?? req.template_code}</div>
+                            {req.location && <div className="text-[10px] text-slate-500">{req.location}</div>}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[11px] tabular-nums">
+                            {req.start_date} → {req.end_date}
+                          </td>
+                          <td className="py-2 px-3 text-right font-bold tabular-nums">{req.headcount}</td>
+                          <td className="py-2 px-3 text-right space-x-1.5 whitespace-nowrap">
+                            <Button size="sm" onClick={() => handleDuplicateRequirement(req)}>
+                              Duplicate +7d
+                            </Button>
+                            <Button size="sm" variant="danger" onClick={() => handleCancelRequirement(req.id)}>
+                              Cancel
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          </div>
+        </div>
+      )}
 
       {/* Empty Roster State */}
       {!roster && (tab === 'overview' || tab === 'roster' || tab === 'unfilled' || tab === 'approvals') && (
@@ -448,66 +742,73 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
                       </div>
                     </td>
                     {matrix.dates.map((d) => {
-                      const cell = row.cells[d];
-                      if (!cell) {
+                      const members = row.cells[d] ?? [];
+                      if (members.length === 0) {
                         return (
                           <td key={d} className="py-2 px-2 text-center text-[10px] text-slate-400 bg-slate-50/60 border-r border-slate-100">
-                            Scaled 0 (Court)
+                            —
                           </td>
                         );
                       }
-                      const heat =
-                        cell.strain_su >= 3.0
-                          ? 'border-l-rose-500 bg-rose-50/40'
-                          : cell.strain_su >= 2.0
-                            ? 'border-l-amber-500 bg-amber-50/40'
-                            : 'border-l-emerald-500 bg-white';
                       return (
                         <td
                           key={d}
-                          className={`p-1.5 border-r border-slate-100 align-top`}
+                          className="p-1.5 border-r border-slate-100 align-top space-y-1"
                         >
-                          <div className={`border border-slate-200 border-l-[3px] ${heat} rounded p-1.5 hover:border-navy-400 transition-colors group`}>
-                            <div className="flex items-start justify-between gap-1">
-                              <button
-                                onClick={() => setSelectedAssign(cell)}
-                                className="text-left flex-1 min-w-0"
-                                title="Open Why? Explainability"
+                          {members.map((cell) => {
+                            const heat =
+                              cell.strain_su >= 3.0
+                                ? 'border-l-rose-500 bg-rose-50/40'
+                                : cell.strain_su >= 2.0
+                                  ? 'border-l-amber-500 bg-amber-50/40'
+                                  : 'border-l-emerald-500 bg-white';
+                            return (
+                              <div
+                                key={cell.id}
+                                className={`border border-slate-200 border-l-[3px] ${heat} rounded p-1.5 hover:border-navy-400 transition-colors group`}
                               >
-                                <div className="font-bold text-navy-900 tabular-nums flex items-center gap-1 truncate">
-                                  {cell.pinned && <Pin className="w-2.5 h-2.5 text-brass-600 shrink-0" />}
-                                  {cell.dual_charge && <GitMerge className="w-2.5 h-2.5 text-amber-600 shrink-0" />}
-                                  <span>{cell.officer_label}</span>
+                                <div className="flex items-start justify-between gap-1">
+                                  <button
+                                    onClick={() => setSelectedAssign(cell)}
+                                    className="text-left flex-1 min-w-0"
+                                    title="Open Why? Explainability"
+                                  >
+                                    <div className="font-bold text-navy-900 tabular-nums flex items-center gap-1 truncate">
+                                      {cell.pinned && <Pin className="w-2.5 h-2.5 text-brass-600 shrink-0" />}
+                                      {cell.dual_charge && <GitMerge className="w-2.5 h-2.5 text-amber-600 shrink-0" />}
+                                      <span>{cell.officer_label}</span>
+                                    </div>
+                                    {cell.member_role && cell.member_role !== 'SOLO' && (
+                                      <div className="text-[9px] font-semibold text-navy-700 bg-navy-100/80 rounded px-1 mt-0.5 inline-block">
+                                        {cell.member_role}
+                                      </div>
+                                    )}
+                                  </button>
+                                  <button
+                                    onClick={() => openOverride(cell)}
+                                    className="p-0.5 rounded text-slate-400 hover:text-navy-900 hover:bg-slate-200"
+                                    title="Override member"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                  </button>
                                 </div>
-                                {cell.partner_label && (
-                                  <div className="text-[10px] font-semibold text-navy-700 bg-navy-100/80 rounded px-1 mt-0.5 inline-block tabular-nums">
-                                    + {cell.partner_label}
-                                  </div>
-                                )}
-                              </button>
-                              <button
-                                onClick={() => openOverride(cell)}
-                                className="p-0.5 rounded text-slate-400 hover:text-navy-900 hover:bg-slate-200"
-                                title="Override slot"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                              </button>
-                            </div>
-                            <div className="flex items-center justify-between text-[9px] text-slate-500 mt-1 tabular-nums">
-                              <span>{cell.strain_su.toFixed(1)} SU</span>
-                              <span className="flex items-center gap-0.5">
-                                {cell.source !== 'ENGINE' && (
-                                  <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
-                                    {cell.source === 'UNDERSTUDY' ? 'UND' : 'OVR'}
+                                <div className="flex items-center justify-between text-[9px] text-slate-500 mt-1 tabular-nums">
+                                  <span>{cell.strain_su.toFixed(1)} SU</span>
+                                  <span className="flex items-center gap-0.5">
+                                    {cell.source !== 'ENGINE' && (
+                                      <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                                        {cell.source === 'UNDERSTUDY' ? 'UND' : 'OVR'}
+                                      </span>
+                                    )}
+                                    <HelpCircle
+                                      className="w-2.5 h-2.5 text-slate-400 group-hover:text-navy-700 cursor-pointer"
+                                      onClick={() => setSelectedAssign(cell)}
+                                    />
                                   </span>
-                                )}
-                                <HelpCircle
-                                  className="w-2.5 h-2.5 text-slate-400 group-hover:text-navy-700 cursor-pointer"
-                                  onClick={() => setSelectedAssign(cell)}
-                                />
-                              </span>
-                            </div>
-                          </div>
+                                </div>
+                              </div>
+                            );
+                          })}
                         </td>
                       );
                     })}

@@ -68,6 +68,8 @@ function normalizeUser(raw: Record<string, unknown>): AuthUser {
   const stationIds = Array.isArray(raw.station_ids) ? (raw.station_ids as number[]) : [];
   const subdivisionIds = Array.isArray(raw.subdivision_ids) ? (raw.subdivision_ids as number[]) : [];
   const districtIds = Array.isArray(raw.district_ids) ? (raw.district_ids as number[]) : [];
+  const actingStationIds = Array.isArray(raw.acting_station_ids) ? (raw.acting_station_ids as number[]) : [];
+  const capabilities = Array.isArray(raw.capabilities) ? (raw.capabilities as string[]) : [];
   const displayName =
     (typeof raw.display_name === 'string' && raw.display_name) ||
     (typeof raw.name_en === 'string' && raw.name_en) ||
@@ -79,12 +81,19 @@ function normalizeUser(raw: Record<string, unknown>): AuthUser {
     name_en: displayName,
     name_kn: typeof raw.name_kn === 'string' ? raw.name_kn : displayName,
     station_id: typeof raw.station_id === 'number' ? raw.station_id : stationIds[0] ?? null,
+    station_ids: stationIds,
     subdivision_id:
       typeof raw.subdivision_id === 'number' ? raw.subdivision_id : subdivisionIds[0] ?? null,
+    subdivision_ids: subdivisionIds,
     district_id: typeof raw.district_id === 'number' ? raw.district_id : districtIds[0] ?? null,
+    district_ids: districtIds,
     personnel_id: typeof raw.personnel_id === 'string' ? raw.personnel_id : null,
     acting_for: typeof raw.acting_for === 'string' ? raw.acting_for : null,
     acting_for_name: typeof raw.acting_for_name === 'string' ? raw.acting_for_name : null,
+    acting_station_ids: actingStationIds,
+    acting_until: typeof raw.acting_until === 'string' ? raw.acting_until : null,
+    home_workspace: typeof raw.home_workspace === 'string' ? raw.home_workspace : undefined,
+    capabilities,
   };
 }
 
@@ -294,7 +303,233 @@ function normalizeMyDuties(raw: unknown): MyDutyItem[] {
             : null,
       reminder_active: Boolean(o.reminder_active),
       changed: Boolean(o.changed),
+      acknowledged_at: typeof o.acknowledged_at === 'string' ? o.acknowledged_at : null,
       strain_su: Number(o.strain_su ?? (isNight ? 2.5 : 1.0)),
+    };
+  });
+}
+
+function normalizeExplain(raw: unknown, slotKey: string): Roster['assignments'][number]['explain'] {
+  const e = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const termsRaw = (e.terms && typeof e.terms === 'object' ? e.terms : {}) as Record<string, unknown>;
+  const featRaw = (e.features && typeof e.features === 'object' ? e.features : {}) as Record<string, unknown>;
+  const gatesRaw = (e.gates && typeof e.gates === 'object' ? e.gates : {}) as Record<string, unknown>;
+  const gates: Record<string, string> = {};
+  for (const [k, v] of Object.entries(gatesRaw)) {
+    gates[k] = typeof v === 'string' ? v : JSON.stringify(v);
+  }
+  const runnerUpsRaw = Array.isArray(e.runner_ups) ? (e.runner_ups as Record<string, unknown>[]) : [];
+  return {
+    v: Number(e.v ?? 1),
+    pass: Number(e.pass ?? 0),
+    slot: String(e.slot ?? slotKey),
+    gates,
+    score: Number(e.score ?? 0),
+    terms: {
+      L: Number(termsRaw.L ?? 0),
+      N: Number(termsRaw.N ?? 0),
+      R: Number(termsRaw.R ?? 0),
+      C: Number(termsRaw.C ?? 0),
+      K: Number(termsRaw.K ?? 0),
+      E: Number(termsRaw.E ?? 0),
+    },
+    features: {
+      su_28d: Number(featRaw.su_28d ?? 0),
+      nights_28d: Number(featRaw.nights_28d ?? 0),
+      repeats_14d: Number(featRaw.repeats_14d ?? 0),
+    },
+    runner_ups: runnerUpsRaw.map((r) => ({
+      id: String(r.id ?? r.officer_id ?? ''),
+      label: typeof r.label === 'string' ? r.label : undefined,
+      score: Number(r.score ?? 0),
+      delta: (r.delta && typeof r.delta === 'object' ? r.delta : {}) as Record<string, number>,
+      why_lost: String(r.why_lost ?? r.reason ?? ''),
+    })),
+    rule_config_version: Number(e.rule_config_version ?? 1),
+    engine_version: String(e.engine_version ?? '0.3.0'),
+    snapshot_hash: String(e.snapshot_hash ?? ''),
+  };
+}
+
+function normalizeRoster(raw: Record<string, unknown>, fallbackId = ''): Roster {
+  const metricsRaw = (raw.metrics ?? {}) as Record<string, unknown>;
+  const consRaw = (raw.conservation ?? {}) as Record<string, unknown>;
+  const stationId = Number(raw.station_id ?? 1);
+  const stationName = typeof raw.station_name === 'string' ? raw.station_name : undefined;
+
+  let assignments: Roster['assignments'] = [];
+  let unfilled: Roster['unfilled'] = [];
+
+  if (Array.isArray(raw.slots)) {
+    for (const sRaw of raw.slots as Record<string, unknown>[]) {
+      const slotId = String(sRaw.id ?? '');
+      const slotKey = String(sRaw.slot_key ?? slotId);
+      const slotIx = Number(sRaw.slot_ix ?? 0);
+      const tplCode = String(sRaw.tpl_code ?? '');
+      const tplName = String(sRaw.tpl_name_en ?? tplCode);
+      const category = (String(sRaw.category ?? 'STATION') as Roster['assignments'][number]['category']);
+      const criticality = (String(sRaw.criticality ?? 'GENERAL') as Roster['assignments'][number]['criticality']);
+      const isNight = Boolean(sRaw.is_night);
+      const shift: 'DAY' | 'NIGHT' = isNight ? 'NIGHT' : 'DAY';
+      const strainSu = Number(sRaw.strain_su ?? 1.0);
+      const duringStart = String(sRaw.during_start ?? '');
+      const duringEnd = String(sRaw.during_end ?? '');
+      const dateStr = duringStart ? duringStart.slice(0, 10) : String(raw.start_date ?? '');
+      const startT = duringStart.length >= 16 ? duringStart.slice(11, 16) : isNight ? '20:00' : '08:00';
+      const endT = duringEnd.length >= 16 ? duringEnd.slice(11, 16) : isNight ? '08:00' : '20:00';
+
+      const slotAssigns = Array.isArray(sRaw.assignments)
+        ? (sRaw.assignments as Record<string, unknown>[])
+        : [];
+      for (const a of slotAssigns) {
+        const memberRole = String(a.member_role ?? 'SOLO');
+        const label = String(a.label ?? a.belt_no ?? a.personnel_id ?? '');
+        const partner = slotAssigns.find(
+          (other) => other.id !== a.id && other.personnel_id !== a.personnel_id,
+        );
+        assignments.push({
+          id: String(a.id ?? `${slotId}-${a.personnel_id ?? ''}`),
+          slot_id: slotId,
+          slot_key: slotKey,
+          slot_ix: slotIx,
+          member_role: memberRole,
+          tpl_code: tplCode,
+          tpl_name: tplName,
+          category,
+          criticality,
+          date: dateStr,
+          shift,
+          start_t: startT,
+          end_t: endT,
+          strain_su: strainSu,
+          personnel_id: String(a.personnel_id ?? ''),
+          officer_label: label,
+          officer_name: String(a.name_en ?? label),
+          rank: (String(a.rank ?? 'PC') as Rank),
+          partner_label:
+            memberRole === 'LEAD' && partner
+              ? String(partner.label ?? partner.personnel_id ?? '')
+              : null,
+          dual_charge: Boolean(a.dual_charge),
+          pinned: criticality === 'PINNED',
+          source: (String(a.source ?? 'ENGINE') as Roster['assignments'][number]['source']),
+          explain: normalizeExplain(a.explain, slotKey),
+        });
+      }
+
+      if (sRaw.unfilled && typeof sRaw.unfilled === 'object') {
+        const uf = sRaw.unfilled as Record<string, unknown>;
+        const funnelRaw = Array.isArray(uf.funnel)
+          ? (uf.funnel as Record<string, unknown>[])
+          : Object.entries(uf)
+              .filter(([k, v]) => typeof v === 'number' && !['required', 'deficit'].includes(k))
+              .map(([stage, count]) => ({ stage, count: Number(count), drop: 0 }));
+        const suggestions = Array.isArray(uf.suggestions)
+          ? (uf.suggestions as unknown[]).map((s) => String(s))
+          : [];
+        unfilled.push({
+          slot_id: slotId,
+          station_id: stationId,
+          station_name: stationName,
+          tpl_code: String(uf.tpl_code ?? tplCode),
+          tpl_name: tplName,
+          date: dateStr,
+          shift,
+          criticality,
+          dominant_gate: String(uf.dominant_gate ?? uf.dominant ?? 'UNFILLED'),
+          funnel: funnelRaw.map((f) => ({
+            stage: String(f.stage ?? ''),
+            count: Number(f.count ?? 0),
+            drop: Number(f.drop ?? 0),
+          })),
+          suggestions,
+        });
+      }
+    }
+  } else {
+    assignments = Array.isArray(raw.assignments) ? (raw.assignments as Roster['assignments']) : [];
+    unfilled = Array.isArray(raw.unfilled) ? (raw.unfilled as Roster['unfilled']) : [];
+  }
+
+  const filledCount = Number(
+    metricsRaw.filled_count ?? metricsRaw.filled_slots ?? assignments.length,
+  );
+  const unfilledCount = Number(
+    metricsRaw.unfilled_count ?? metricsRaw.unfilled_slots ?? unfilled.length,
+  );
+
+  const historyRaw = Array.isArray(raw.history) ? (raw.history as Record<string, unknown>[]) : [];
+  const history = historyRaw.map((h, idx) => ({
+    version: Number(h.version ?? raw.version ?? idx + 1),
+    at: String(h.at ?? ''),
+    actor: String(h.actor ?? 'system'),
+    action: String(h.action ?? 'UPDATE'),
+    reason_code: typeof h.reason_code === 'string' ? h.reason_code : undefined,
+    reason_text: typeof h.reason_text === 'string' ? h.reason_text : undefined,
+    summary: String(h.summary ?? h.note ?? h.action ?? ''),
+    burden_delta: typeof h.burden_delta === 'number' ? h.burden_delta : undefined,
+  }));
+
+  return {
+    id: String(raw.id ?? fallbackId),
+    station_id: stationId,
+    period: (String(raw.period ?? 'WEEKLY') as Roster['period']),
+    start_date: String(raw.start_date ?? ''),
+    end_date: String(raw.end_date ?? ''),
+    state: (String(raw.state ?? 'DRAFT') as Roster['state']),
+    version: Number(raw.version ?? 1),
+    engine_version: String(raw.engine_version ?? '0.3.0'),
+    rule_config_version: Number(raw.rule_config_version ?? 1),
+    proposal_hash: String(raw.proposal_hash ?? ''),
+    snapshot_hash: String(raw.snapshot_hash ?? ''),
+    metrics: {
+      gini: Number(metricsRaw.gini ?? 0),
+      max_consec_nights: Number(metricsRaw.max_consec_nights ?? 0),
+      filled_count: filledCount,
+      unfilled_count: unfilledCount,
+      generation_ms: Number(metricsRaw.generation_ms ?? 0),
+    },
+    conservation_delta: Number(consRaw.delta ?? raw.conservation_delta ?? 0),
+    open_drifts: Number(raw.open_drifts ?? 0),
+    assignments,
+    unfilled,
+    history,
+  };
+}
+
+function normalizeCandidates(raw: unknown): CandidateOption[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).candidates)
+      ? ((raw as Record<string, unknown>).candidates as unknown[])
+      : [];
+  return list.map((it): CandidateOption => {
+    const c = (it ?? {}) as Record<string, unknown>;
+    const pid = String(c.personnel_id ?? c.officer_id ?? c.id ?? '');
+    const label = String(c.label ?? pid);
+    const hardFailed =
+      typeof c.hard_gate_failed === 'string' && c.hard_gate_failed
+        ? c.hard_gate_failed
+        : Array.isArray(c.hard_violations) && c.hard_violations.length > 0
+          ? String(c.hard_violations[0])
+          : null;
+    const softWarn =
+      typeof c.soft_rule_warning === 'string' && c.soft_rule_warning
+        ? c.soft_rule_warning
+        : Array.isArray(c.soft_violations) && c.soft_violations.length > 0
+          ? String(c.soft_violations[0])
+          : null;
+    return {
+      personnel_id: pid,
+      label,
+      name: String(c.name ?? c.name_en ?? label),
+      rank: (String(c.rank ?? 'PC') as Rank),
+      score: Number(c.score ?? 0),
+      su_28d: Number(c.su_28d ?? 0),
+      nights_28d: Number(c.nights_28d ?? 0),
+      eligible: c.eligible !== undefined ? Boolean(c.eligible) : !hardFailed,
+      hard_gate_failed: hardFailed,
+      soft_rule_warning: softWarn,
     };
   });
 }
@@ -306,21 +541,26 @@ export class ApiError extends Error {
   detail: unknown;
   gateId?: string;
   isSoftRule?: boolean;
-  constructor(status: number, message: string, detail?: unknown) {
+  isNetworkError?: boolean;
+  constructor(status: number, message: string, detail?: unknown, isNetworkError = false) {
     super(message);
     this.status = status;
     this.detail = detail;
+    this.isNetworkError = isNetworkError;
     if (detail && typeof detail === 'object') {
       const d = detail as Record<string, unknown>;
-      if (typeof d.gate_id === 'string') this.gateId = d.gate_id;
-      if (typeof d.soft_rule === 'boolean') this.isSoftRule = d.soft_rule;
+      const nested = (d.detail && typeof d.detail === 'object' ? d.detail : d) as Record<string, unknown>;
+      if (typeof nested.gate_id === 'string') this.gateId = nested.gate_id;
+      if (typeof nested.soft_rule === 'boolean') this.isSoftRule = nested.soft_rule;
+      if (nested.error === 'HARD_GATE_BLOCKED') this.isSoftRule = false;
+      if (nested.error === 'SOFT_GATE_CONFIRM_REQUIRED') this.isSoftRule = true;
     }
   }
 }
 
 type OfflineListener = (offline: boolean) => void;
 const offlineListeners = new Set<OfflineListener>();
-let offlineMode = false;
+let offlineMode = localStorage.getItem('df_demo_mode') === 'true';
 
 export function isOfflineDemo(): boolean {
   return offlineMode;
@@ -332,7 +572,12 @@ export function onOfflineChange(fn: OfflineListener): () => void {
   return () => offlineListeners.delete(fn);
 }
 
-function setOffline(val: boolean) {
+export function setDemoMode(val: boolean) {
+  if (val) {
+    localStorage.setItem('df_demo_mode', 'true');
+  } else {
+    localStorage.removeItem('df_demo_mode');
+  }
   if (offlineMode !== val) {
     offlineMode = val;
     offlineListeners.forEach((fn) => fn(val));
@@ -356,6 +601,7 @@ export function clearTokens() {
   localStorage.removeItem('df_access_token');
   localStorage.removeItem('df_refresh_token');
   localStorage.removeItem('df_user');
+  resetDemoState();
 }
 
 let refreshInFlight: Promise<string | null> | null = null;
@@ -363,7 +609,7 @@ let refreshInFlight: Promise<string | null> | null = null;
 export async function refreshAccessToken(): Promise<string | null> {
   if (refreshInFlight) return refreshInFlight;
   const rt = getRefreshToken();
-  if (!rt || rt.startsWith('demo-jwt-')) return null;
+  if (!rt || rt.startsWith('demo-jwt-') || rt.startsWith('demo-ref-')) return null;
 
   refreshInFlight = (async () => {
     try {
@@ -373,9 +619,10 @@ export async function refreshAccessToken(): Promise<string | null> {
         body: JSON.stringify({ refresh_token: rt }),
       });
       if (!refRes.ok) return null;
-      const data = (await refRes.json()) as TokenResponse;
+      const data = normalizeTokenResponse((await refRes.json()) as Record<string, unknown>);
       if (!data.access_token) return null;
       saveTokens(data.access_token, data.refresh_token);
+      localStorage.setItem('df_user', JSON.stringify(data.user));
       return data.access_token;
     } catch {
       return null;
@@ -392,20 +639,50 @@ export async function rawRequest<T>(
   options: RequestInit = {},
   retry = true,
 ): Promise<T> {
-  const token = getToken();
+  const tokenAtRequestStart = getToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
   };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (tokenAtRequestStart) headers['Authorization'] = `Bearer ${tokenAtRequestStart}`;
 
-  const res = await fetch(`${BASE}${path}`, { ...options, headers });
+  const timeoutMs = path.startsWith('/auth/login') ? 10000 : 25000;
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...options,
+      headers,
+      signal: options.signal ?? controller.signal,
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      'Cannot reach the DutyForge backend server (timed out or offline). Your input has been preserved—check the backend and retry.',
+      null,
+      true,
+    );
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 
   if (res.status === 401 && retry && getRefreshToken()) {
     const newAccess = await refreshAccessToken();
     if (newAccess) {
       return rawRequest<T>(path, options, false);
     }
+  }
+  // Only expire the active session if the 401 belongs to the CURRENT token (never kick out a newly logged-in user)
+  if (
+    res.status === 401 &&
+    !path.startsWith('/auth/login') &&
+    tokenAtRequestStart &&
+    getToken() === tokenAtRequestStart
+  ) {
+    clearTokens();
+    window.dispatchEvent(new Event('df:auth-expired'));
   }
 
   if (!res.ok) {
@@ -415,42 +692,40 @@ export async function rawRequest<T>(
       body = await res.json();
       if (body && typeof body === 'object' && 'detail' in body) {
         const d = (body as Record<string, unknown>).detail;
-        msg = typeof d === 'string' ? d : JSON.stringify(d);
+        if (typeof d === 'string') {
+          msg = d;
+        } else if (d && typeof d === 'object' && typeof (d as Record<string, unknown>).message === 'string') {
+          msg = String((d as Record<string, unknown>).message);
+        } else {
+          msg = JSON.stringify(d);
+        }
       }
     } catch {
       msg = res.statusText || msg;
     }
-    throw new ApiError(res.status, msg, body);
+    const isProxyConnRefused = res.status === 500 && body === null;
+    const isGatewayDown =
+      res.status === 502 || res.status === 503 || res.status === 504 || isProxyConnRefused;
+    if (isGatewayDown) {
+      msg = 'Backend service unavailable. Your input has been preserved—start the backend or retry.';
+    }
+    throw new ApiError(res.status, msg, body, isGatewayDown);
   }
 
-  setOffline(false);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
 async function withFallback<T>(fn: () => Promise<T>, fallback: () => T): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (err instanceof ApiError) {
-      // Preserve real HTTP errors (400/401/403/409/422) from a running backend
-      if (err.status < 502 && err.status !== 500) {
-        throw err;
-      }
-      // Proxy returns 500/502/503/504 when backend server isn't running
-      if (err.status === 502 || err.status === 503 || err.status === 504) {
-        setOffline(true);
-        return fallback();
-      }
-      throw err;
-    }
-    // Network unreachable (TypeError: Failed to fetch)
-    setOffline(true);
+  // Strictly separate live mode from labelled offline demo mode.
+  // Never substitute demo credentials, records, or fake writes when live backend fails.
+  if (offlineMode) {
     return fallback();
   }
+  return fn();
 }
 
-// Local mutable state for offline demo interactivity
+// Local mutable state for explicitly selected offline demo mode
 let demoBoard: StationBoard = structuredClone(DEMO_VINOBANAGAR_BOARD);
 let demoPersonnel: Personnel[] = structuredClone(DEMO_PERSONNEL);
 let demoRoster: Roster = structuredClone(DEMO_ROSTER);
@@ -460,6 +735,18 @@ let demoNotifications: NotificationItem[] = structuredClone(DEMO_NOTIFICATIONS);
 let demoStations: Station[] = structuredClone(DEMO_STATIONS);
 let demoPins: ContinuityPin[] = structuredClone(DEMO_PINS);
 let demoAudit: AuditEntry[] = structuredClone(DEMO_AUDIT);
+
+export function resetDemoState() {
+  demoBoard = structuredClone(DEMO_VINOBANAGAR_BOARD);
+  demoPersonnel = structuredClone(DEMO_PERSONNEL);
+  demoRoster = structuredClone(DEMO_ROSTER);
+  demoLeaves = structuredClone(DEMO_LEAVES);
+  demoBroadcasts = structuredClone(DEMO_BROADCASTS);
+  demoNotifications = structuredClone(DEMO_NOTIFICATIONS);
+  demoStations = structuredClone(DEMO_STATIONS);
+  demoPins = structuredClone(DEMO_PINS);
+  demoAudit = structuredClone(DEMO_AUDIT);
+}
 
 export const api = {
   // Auth
@@ -487,13 +774,28 @@ export const api = {
     );
   },
 
-  async logout(): Promise<void> {
-    try {
-      await rawRequest('/auth/logout', { method: 'POST' });
-    } catch {
-      // ignore on logout
+  async logout(tokenOverride?: string | null): Promise<void> {
+    const token = tokenOverride ?? getToken();
+    if (!token || offlineMode || token.startsWith('demo-jwt-')) {
+      clearTokens();
+      return;
     }
-    clearTokens();
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3000);
+    try {
+      await fetch(`${BASE}/auth/logout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        signal: controller.signal,
+      });
+    } catch {
+      // Best-effort server audit logout; local session is already cleared
+    } finally {
+      window.clearTimeout(timer);
+    }
   },
 
   // Stations
@@ -918,7 +1220,7 @@ export const api = {
     );
   },
 
-  // Templates
+  // Templates & Requirements
   async getTemplates(stationId?: number): Promise<DutyTemplate[]> {
     const q = stationId ? `?station_id=${stationId}` : '';
     return withFallback(
@@ -927,14 +1229,96 @@ export const api = {
     );
   },
 
-  // Rosters
-  async generateRoster(stationId: number, startDate: string): Promise<Roster> {
+  async getRequirements(stationId?: number): Promise<import('../types/api').DutyRequirement[]> {
+    const q = stationId ? `?station_id=${stationId}` : '';
     return withFallback(
-      () =>
-        rawRequest<Roster>('/rosters/generate', {
+      () => rawRequest<import('../types/api').DutyRequirement[]>(`/requirements${q}`),
+      () => [],
+    );
+  },
+
+  async createRequirement(payload: {
+    station_id: number;
+    template_id: number;
+    start_date: string;
+    end_date: string;
+    dow?: number[];
+    headcount: number;
+    priority?: number;
+    location?: string;
+    rank_mix?: string[];
+    skill_overrides?: string[];
+    holidays?: string[];
+  }): Promise<import('../types/api').DutyRequirement> {
+    return rawRequest<import('../types/api').DutyRequirement>('/requirements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateRequirement(
+    reqId: number,
+    payload: Partial<{
+      start_date: string;
+      end_date: string;
+      dow: number[];
+      headcount: number;
+      priority: number;
+      location: string;
+      cancelled: boolean;
+    }>,
+  ): Promise<import('../types/api').DutyRequirement> {
+    return rawRequest<import('../types/api').DutyRequirement>(`/requirements/${reqId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async duplicateRequirement(
+    reqId: number,
+    start_date: string,
+    end_date: string,
+  ): Promise<import('../types/api').DutyRequirement> {
+    return rawRequest<import('../types/api').DutyRequirement>(`/requirements/${reqId}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify({ start_date, end_date }),
+    });
+  },
+
+  async cancelRequirement(reqId: number): Promise<{ ok: boolean }> {
+    return rawRequest<{ ok: boolean }>(`/requirements/${reqId}/cancel`, { method: 'POST' });
+  },
+
+  async reviseRoster(rosterId: string, note?: string): Promise<Roster> {
+    const raw = await rawRequest<Record<string, unknown>>(`/rosters/${rosterId}/revise`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    });
+    return normalizeRoster(raw);
+  },
+
+  async cancelLeave(leaveId: string, note?: string): Promise<{ ok: boolean; id: string; state: LeaveRequest['state'] }> {
+    const raw = await rawRequest<Record<string, unknown>>(`/leave/${leaveId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    });
+    return {
+      ok: Boolean(raw.ok ?? true),
+      id: String(raw.id ?? leaveId),
+      state: 'CANCELLED',
+    };
+  },
+
+  // Rosters
+  async generateRoster(stationId: number, startDate: string, period: Roster['period'] = 'WEEKLY'): Promise<Roster> {
+    return withFallback(
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>>('/rosters/generate', {
           method: 'POST',
-          body: JSON.stringify({ station_id: stationId, period: 'WEEKLY', start_date: startDate }),
-        }),
+          body: JSON.stringify({ station_id: stationId, period, start_date: startDate }),
+        });
+        return normalizeRoster(raw);
+      },
       () => {
         demoRoster = {
           ...demoRoster,
@@ -977,33 +1361,7 @@ export const api = {
     return withFallback(
       async () => {
         const raw = await rawRequest<Record<string, unknown>>(`/rosters/${rosterId}`);
-        const metricsRaw = (raw.metrics ?? {}) as Record<string, unknown>;
-        const consRaw = (raw.conservation ?? {}) as Record<string, unknown>;
-        return {
-          id: String(raw.id ?? rosterId),
-          station_id: Number(raw.station_id ?? 1),
-          period: (String(raw.period ?? 'WEEKLY') as Roster['period']),
-          start_date: String(raw.start_date ?? ''),
-          end_date: String(raw.end_date ?? ''),
-          state: (String(raw.state ?? 'DRAFT') as Roster['state']),
-          version: Number(raw.version ?? 1),
-          engine_version: String(raw.engine_version ?? '0.3.0'),
-          rule_config_version: Number(raw.rule_config_version ?? 1),
-          proposal_hash: String(raw.proposal_hash ?? ''),
-          snapshot_hash: String(raw.snapshot_hash ?? ''),
-          metrics: {
-            gini: Number(metricsRaw.gini ?? 0),
-            max_consec_nights: Number(metricsRaw.max_consec_nights ?? 0),
-            filled_count: Number(metricsRaw.filled_count ?? (Array.isArray(raw.assignments) ? raw.assignments.length : 0)),
-            unfilled_count: Number(metricsRaw.unfilled_count ?? (Array.isArray(raw.unfilled) ? raw.unfilled.length : 0)),
-            generation_ms: Number(metricsRaw.generation_ms ?? 0),
-          },
-          conservation_delta: Number(consRaw.delta ?? raw.conservation_delta ?? 0),
-          open_drifts: Number(raw.open_drifts ?? 0),
-          assignments: Array.isArray(raw.assignments) ? (raw.assignments as Roster['assignments']) : [],
-          unfilled: Array.isArray(raw.unfilled) ? (raw.unfilled as Roster['unfilled']) : [],
-          history: Array.isArray(raw.history) ? (raw.history as Roster['history']) : [],
-        };
+        return normalizeRoster(raw, rosterId);
       },
       () => demoRoster,
     );
@@ -1011,7 +1369,10 @@ export const api = {
 
   async getSlotCandidates(slotId: string): Promise<CandidateOption[]> {
     return withFallback(
-      () => rawRequest<CandidateOption[]>(`/slots/${slotId}/candidates`),
+      async () => {
+        const raw = await rawRequest<unknown>(`/slots/${slotId}/candidates`);
+        return normalizeCandidates(raw);
+      },
       () => DEMO_CANDIDATES,
     );
   },
@@ -1030,12 +1391,18 @@ export const api = {
     },
   ): Promise<Roster> {
     return withFallback(
-      () =>
-        rawRequest<Roster>(`/rosters/${rosterId}/assignments`, {
+      async () => {
+        await rawRequest<Record<string, unknown>>(`/rosters/${rosterId}/assignments`, {
           method: 'PATCH',
           headers: { 'If-Match': String(version) },
-          body: JSON.stringify(payload),
-        }),
+          body: JSON.stringify({
+            ...payload,
+            slot_id: Number(payload.slot_id),
+          }),
+        });
+        // Always reload authoritative roster state from backend after override
+        return api.getRoster(rosterId);
+      },
       () => {
         const cand = DEMO_CANDIDATES.find((c) => c.personnel_id === payload.added_personnel);
         if (cand?.hard_gate_failed) {
@@ -1051,7 +1418,9 @@ export const api = {
           ...demoRoster,
           version: demoRoster.version + 1,
           assignments: demoRoster.assignments.map((a) =>
-            a.slot_id === payload.slot_id && cand
+            a.slot_id === payload.slot_id &&
+            (!payload.removed_personnel || a.personnel_id === payload.removed_personnel) &&
+            cand
               ? {
                   ...a,
                   personnel_id: cand.personnel_id,
@@ -1083,7 +1452,11 @@ export const api = {
 
   async transitionRoster(rosterId: string, action: 'submit' | 'approve' | 'publish'): Promise<Roster> {
     return withFallback(
-      () => rawRequest<Roster>(`/rosters/${rosterId}/${action}`, { method: 'POST' }),
+      async () => {
+        await rawRequest<Record<string, unknown>>(`/rosters/${rosterId}/${action}`, { method: 'POST' });
+        // Reload authoritative roster state after workflow transition
+        return api.getRoster(rosterId);
+      },
       () => {
         if (action === 'publish' && (demoRoster.conservation_delta !== 0 || demoRoster.open_drifts > 0)) {
           throw new ApiError(409, 'Publish blocked: conservation Δ ≠ 0 or open drift flags exist.');
@@ -1519,19 +1892,27 @@ export const api = {
   ): Promise<ReportJob> {
     return withFallback(
       async () => {
-        const raw = await rawRequest<Record<string, unknown>>(`/reports/${code}?fmt=${fmt}`, {
+        const qs = new URLSearchParams({ fmt });
+        const rawStation = params.station_id ?? params.station;
+        if (rawStation && rawStation !== 'ALL' && /^\d+$/.test(rawStation)) {
+          qs.set('station_id', rawStation);
+        }
+        const raw = await rawRequest<Record<string, unknown>>(`/reports/${code}?${qs.toString()}`, {
           method: 'POST',
-          body: JSON.stringify(params),
         });
+        const actualFmt = (String(raw.fmt ?? fmt) as ReportJob['fmt']);
         return {
           id: String(raw.id ?? raw.job_id ?? `rpt-${code}-${Date.now()}`),
           code: (String(raw.code ?? code) as ReportJob['code']),
           title_en: String(raw.title_en ?? `Report ${code}`),
           title_kn: String(raw.title_kn ?? `ವರದಿ ${code}`),
-          fmt: (String(raw.fmt ?? fmt) as 'pdf' | 'csv'),
+          fmt: actualFmt,
+          requested_fmt: (String(raw.requested_fmt ?? fmt) as ReportJob['fmt']),
+          fallback_notice: typeof raw.fallback_notice === 'string' ? raw.fallback_notice : null,
           sha256: String(raw.sha256 ?? ''),
           generated_at: String(raw.generated_at ?? raw.at ?? new Date().toISOString()),
           generated_by: String(raw.generated_by ?? raw.by_user ?? 'DCRB Oversight'),
+          download_url: typeof raw.download_url === 'string' ? raw.download_url : undefined,
         };
       },
       () => ({
@@ -1540,11 +1921,33 @@ export const api = {
         title_en: `Report ${code}`,
         title_kn: `ವರದಿ ${code}`,
         fmt,
+        requested_fmt: fmt,
+        fallback_notice: null,
         sha256: `${code.toLowerCase()}a981fe33bc10248d99a742f12e01d8c370ab92e`,
         generated_at: new Date().toISOString(),
         generated_by: 'DCRB Oversight',
+        download_url: undefined,
       }),
     );
+  },
+
+  async downloadReportFile(downloadUrl: string, filename: string): Promise<void> {
+    const token = getToken();
+    const res = await fetch(downloadUrl, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `Download failed (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 
   // Audit
@@ -1680,6 +2083,16 @@ export const api = {
         return normalizeMyDuties(raw);
       },
       () => DEMO_MY_DUTIES,
+    );
+  },
+
+  async acknowledgeDuty(assignmentId: string): Promise<{ ok: boolean; acknowledged_at: string }> {
+    return withFallback(
+      () =>
+        rawRequest<{ ok: boolean; acknowledged_at: string }>(`/me/duties/${assignmentId}/acknowledge`, {
+          method: 'POST',
+        }),
+      () => ({ ok: true, acknowledged_at: new Date().toISOString() }),
     );
   },
 };

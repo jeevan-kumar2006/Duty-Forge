@@ -1,6 +1,8 @@
 """Authentication endpoints: login, refresh, logout, me."""
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...core.audit import append_audit
 from ...core.config import settings
 from ...core.db import get_db
-from ...core.rbac import UserPrincipal, get_current_user
+from ...core.rbac import UserPrincipal, build_principal_for_user, get_current_user
 from ...core.security import create_token, decode_token, verify_password
-from ...models.auth import AppUser, UserScope
+from ...models.auth import AppUser
 from ...schemas.auth import LoginRequest, RefreshRequest, TokenResponse, UserInfo
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -35,18 +37,28 @@ def normalize_username(raw: str) -> str:
     return LEGACY_USERNAME_ALIASES.get(cleaned, cleaned)
 
 
-async def _build_user_info(db: AsyncSession, user: AppUser) -> UserInfo:
-    scopes = (await db.execute(select(UserScope).where(UserScope.user_id == user.id))).scalars().all()
+def _principal_to_user_info(principal: UserPrincipal) -> UserInfo:
     return UserInfo(
-        id=str(user.id),
-        username=user.username,
-        role=user.role,
-        display_name=user.display_name,
-        personnel_id=str(user.personnel_id) if user.personnel_id else None,
-        station_ids=[s.station_id for s in scopes if s.station_id is not None],
-        subdivision_ids=[s.subdivision_id for s in scopes if s.subdivision_id is not None],
-        district_ids=[s.district_id for s in scopes if s.district_id is not None],
+        id=principal.user_id,
+        username=principal.username,
+        role=principal.role,
+        display_name=principal.display_name,
+        personnel_id=principal.personnel_id,
+        station_ids=sorted(principal.station_ids),
+        subdivision_ids=sorted(principal.subdivision_ids),
+        district_ids=sorted(principal.district_ids),
+        acting_for=principal.acting_for,
+        acting_for_name=principal.acting_for_name,
+        acting_station_ids=sorted(principal.acting_station_ids),
+        acting_until=principal.acting_until.isoformat() if principal.acting_until else None,
+        home_workspace=principal.home_workspace,
+        capabilities=sorted(principal.capabilities),
     )
+
+
+async def _build_user_info(db: AsyncSession, user: AppUser) -> UserInfo:
+    principal = await build_principal_for_user(db, user)
+    return _principal_to_user_info(principal)
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -55,7 +67,12 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     user = (
         await db.execute(select(AppUser).where(func.lower(AppUser.username) == lookup_username))
     ).scalar_one_or_none()
-    if user is None or user.disabled or not verify_password(body.password, user.pwd_argon2):
+    password_ok = (
+        await asyncio.to_thread(verify_password, body.password, user.pwd_argon2)
+        if (user is not None and not user.disabled)
+        else False
+    )
+    if user is None or user.disabled or not password_ok:
         await append_audit(
             db,
             action="LOGIN_FAILED",
@@ -127,13 +144,4 @@ async def logout(user: UserPrincipal = Depends(get_current_user), db: AsyncSessi
 
 @router.get("/me", response_model=UserInfo)
 async def me(user: UserPrincipal = Depends(get_current_user)):
-    return UserInfo(
-        id=user.user_id,
-        username=user.username,
-        role=user.role,
-        personnel_id=user.personnel_id,
-        station_ids=sorted(user.station_ids),
-        subdivision_ids=sorted(user.subdivision_ids),
-        district_ids=sorted(user.district_ids),
-        acting_for=user.acting_for,
-    )
+    return _principal_to_user_info(user)

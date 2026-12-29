@@ -24,6 +24,7 @@ from ..models.dynamic import (
     StrainLedger,
     UnfilledSlot,
 )
+from ..models.incidents import Incident
 from ..models.static import DutyTemplate, Personnel, Station, StationSanction
 
 TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "reports" / "templates"
@@ -37,6 +38,7 @@ REPORT_CATALOG = {
     "R6": ("Repeated Assignments", "ಪುನರಾವರ್ತಿತ ಕರ್ತವ್ಯಗಳು"),
     "R7": ("Shortages & Unfilled Slots", "ಕೊರತೆ ಮತ್ತು ಭರ್ತಿಯಾಗದ ಹುದ್ದೆಗಳು"),
     "R8": ("Manual Changes & Override Reasons", "ಕೈಪಿಡಿ ಬದಲಾವಣೆಗಳು ಮತ್ತು ಕಾರಣಗಳು"),
+    "R9": ("Emergency Deployments & Incidents", "ತುರ್ತು ನಿಯೋಜನೆ ಮತ್ತು ಘಟನೆಗಳು"),
 }
 
 try:
@@ -60,15 +62,24 @@ async def _collect_report_rows(
     db: AsyncSession,
     code: str,
     station_id: Optional[int] = None,
+    allowed_stations: Optional[Sequence[int]] = None,
 ) -> Tuple[List[str], List[List[Any]]]:
     st_map = {s.id: s for s in (await db.execute(select(Station))).scalars().all()}
     p_map = {p.id: p for p in (await db.execute(select(Personnel))).scalars().all()}
+    scope_set = {station_id} if station_id is not None else (set(allowed_stations) if allowed_stations is not None else None)
+
+    def _in_scope(sid: Optional[int]) -> bool:
+        if scope_set is None:
+            return True
+        return sid in scope_set
 
     if code == "R1":
         headers = ["Station", "Rank", "Sanctioned", "Actual", "Vacant"]
         q = select(StationSanction)
-        if station_id:
-            q = q.where(StationSanction.station_id == station_id)
+        if scope_set is not None:
+            if not scope_set:
+                return headers, []
+            q = q.where(StationSanction.station_id.in_(scope_set))
         rows = []
         for ss in (await db.execute(q)).scalars().all():
             act = sum(
@@ -83,8 +94,10 @@ async def _collect_report_rows(
     if code == "R2":
         headers = ["Roster ID", "Station", "Period", "Start", "End", "State", "Version", "Proposal Hash"]
         q = select(Roster).order_by(Roster.id.desc())
-        if station_id:
-            q = q.where(Roster.station_id == station_id)
+        if scope_set is not None:
+            if not scope_set:
+                return headers, []
+            q = q.where(Roster.station_id.in_(scope_set))
         rows = [
             [
                 r.id,
@@ -103,12 +116,18 @@ async def _collect_report_rows(
     if code == "R3":
         headers = ["Assignment ID", "Officer", "Rank", "Template", "Start", "End", "Source", "Voided"]
         tpl_map = {t.id: t for t in (await db.execute(select(DutyTemplate))).scalars().all()}
-        q = select(Assignment, RosterSlot).join(RosterSlot, RosterSlot.id == Assignment.slot_id).order_by(Assignment.id.desc()).limit(200)
+        q = (
+            select(Assignment, RosterSlot, Roster)
+            .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+            .join(Roster, Roster.id == RosterSlot.roster_id)
+            .order_by(Assignment.id.desc())
+            .limit(200)
+        )
         rows = []
-        for a, rs in (await db.execute(q)).all():
-            p = p_map.get(a.personnel_id)
-            if station_id and (not p or p.station_id != station_id):
+        for a, rs, r in (await db.execute(q)).all():
+            if not _in_scope(r.station_id):
                 continue
+            p = p_map.get(a.personnel_id)
             tpl = tpl_map.get(rs.template_id)
             rows.append(
                 [
@@ -129,19 +148,19 @@ async def _collect_report_rows(
         rows = []
         for lv in (await db.execute(select(LeaveRequest).order_by(LeaveRequest.id.desc()))).scalars().all():
             p = p_map.get(lv.personnel_id)
-            if station_id and (not p or p.station_id != station_id):
+            if not p or not _in_scope(p.station_id):
                 continue
-            st = st_map.get(p.station_id) if p else None
+            st = st_map.get(p.station_id)
             rows.append(
-                [lv.id, p.label if p else lv.personnel_id, st.name_en if st else "", lv.kind, lv.start_date.isoformat(), lv.end_date.isoformat(), lv.state, lv.reason or ""]
+                [lv.id, p.label, st.name_en if st else "", lv.kind, lv.start_date.isoformat(), lv.end_date.isoformat(), lv.state, lv.reason or ""]
             )
         if not rows:
             for att in (await db.execute(select(Attendance).limit(100))).scalars().all():
                 p = p_map.get(att.personnel_id)
-                if station_id and (not p or p.station_id != station_id):
+                if not p or not _in_scope(p.station_id):
                     continue
-                st = st_map.get(p.station_id) if p else None
-                rows.append(["ATT", p.label if p else att.personnel_id, st.name_en if st else "", "ROLLCALL", att.on_date.isoformat(), att.on_date.isoformat(), "PRESENT" if att.present else "ABSENT", att.reported_from or ""])
+                st = st_map.get(p.station_id)
+                rows.append(["ATT", p.label, st.name_en if st else "", "ROLLCALL", att.on_date.isoformat(), att.on_date.isoformat(), "PRESENT" if att.present else "ABSENT", att.reported_from or ""])
         return headers, rows
 
     if code == "R5":
@@ -149,20 +168,27 @@ async def _collect_report_rows(
         rows = []
         for sl in (await db.execute(select(StrainLedger).order_by(StrainLedger.on_date.desc()).limit(200))).scalars().all():
             p = p_map.get(sl.personnel_id)
-            if station_id and (not p or p.station_id != station_id):
+            if not p or not _in_scope(p.station_id):
                 continue
-            st = st_map.get(p.station_id) if p else None
-            rows.append([p.label if p else sl.personnel_id, st.name_en if st else "", p.rank if p else "", sl.on_date.isoformat(), float(sl.su), int(sl.nights), float(sl.decayed)])
+            st = st_map.get(p.station_id)
+            rows.append([p.label, st.name_en if st else "", p.rank, sl.on_date.isoformat(), float(sl.su), int(sl.nights), float(sl.decayed)])
         return headers, rows
 
     if code == "R6":
         headers = ["Officer", "Template", "Repeat Count"]
         tpl_map = {t.id: t for t in (await db.execute(select(DutyTemplate))).scalars().all()}
         counts: Dict[Tuple[str, str], int] = {}
-        for a, rs in (await db.execute(select(Assignment, RosterSlot).join(RosterSlot, RosterSlot.id == Assignment.slot_id).where(Assignment.voided.is_(False)))).all():
-            p = p_map.get(a.personnel_id)
-            if station_id and (not p or p.station_id != station_id):
+        for a, rs, r in (
+            await db.execute(
+                select(Assignment, RosterSlot, Roster)
+                .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+                .join(Roster, Roster.id == RosterSlot.roster_id)
+                .where(Assignment.voided.is_(False))
+            )
+        ).all():
+            if not _in_scope(r.station_id):
                 continue
+            p = p_map.get(a.personnel_id)
             tpl = tpl_map.get(rs.template_id)
             key = (p.label if p else a.personnel_id, tpl.code if tpl else str(rs.template_id))
             counts[key] = counts.get(key, 0) + 1
@@ -179,7 +205,7 @@ async def _collect_report_rows(
                 .join(Roster, Roster.id == RosterSlot.roster_id)
             )
         ).all():
-            if station_id and r.station_id != station_id:
+            if not _in_scope(r.station_id):
                 continue
             st = st_map.get(r.station_id)
             rc = us.root_cause or {}
@@ -194,11 +220,37 @@ async def _collect_report_rows(
             )
         return headers, rows
 
+    if code == "R9":
+        headers = ["Incident ID", "Station", "Category", "Priority", "Status", "Responder", "Location", "Created At"]
+        q = select(Incident).order_by(Incident.created_at.desc()).limit(200)
+        if scope_set is not None:
+            if not scope_set:
+                return headers, []
+            q = q.where(Incident.station_id.in_(scope_set))
+        rows = []
+        for inc in (await db.execute(q)).scalars().all():
+            st = st_map.get(inc.station_id)
+            rows.append(
+                [
+                    inc.id[:8],
+                    st.name_en if st else inc.station_id,
+                    inc.category,
+                    inc.priority,
+                    inc.status,
+                    inc.owner or "Unassigned",
+                    inc.location or "",
+                    inc.created_at.isoformat() if inc.created_at else "",
+                ]
+            )
+        return headers, rows
+
     # R8: Manual changes & override reasons
     headers = ["ID", "Station", "Action", "Removed", "Added", "SU Added", "SU Removed", "Reason Code", "Reason Text", "At"]
     q = select(Override).order_by(Override.id.desc())
-    if station_id:
-        q = q.where(Override.station_id == station_id)
+    if scope_set is not None:
+        if not scope_set:
+            return headers, []
+        q = q.where(Override.station_id.in_(scope_set))
     rows = []
     for ov in (await db.execute(q)).scalars().all():
         st = st_map.get(ov.station_id) if ov.station_id else None
@@ -228,8 +280,10 @@ async def generate_report(
     fmt: str,
     by_user: str,
     station_id: Optional[int] = None,
+    allowed_stations: Optional[Sequence[int]] = None,
+    period_key: Optional[str] = None,
 ) -> ReportJob:
-    """Render report R1-R8 to disk (PDF/HTML or CSV) with SHA-256 footer."""
+    """Render report R1-R9 to disk (PDF/HTML or CSV) with SHA-256 footer."""
     code = code.upper()
     if code not in REPORT_CATALOG:
         raise ValueError(f"Unknown report code {code}")
@@ -238,7 +292,9 @@ async def generate_report(
         fmt = "csv"
 
     title_en, title_kn = REPORT_CATALOG[code]
-    headers, rows = await _collect_report_rows(db, code, station_id=station_id)
+    headers, rows = await _collect_report_rows(
+        db, code, station_id=station_id, allowed_stations=allowed_stations
+    )
     generated_at = datetime.now(timezone.utc).isoformat()
 
     out_dir = settings.reports_dir
@@ -296,9 +352,21 @@ async def generate_report(
             stored_fmt = "html"
 
     final_sha_hex = sha256_hex(final_bytes)
+    fallback_notice = (
+        "HTML printable fallback generated because native WeasyPrint PDF libraries are unavailable in this environment."
+        if fmt == "pdf" and stored_fmt == "html"
+        else None
+    )
     job = ReportJob(
         code=code,
-        params={"station_id": station_id, "requested_fmt": fmt, "row_count": len(rows)},
+        params={
+            "station_id": station_id,
+            "allowed_stations": sorted(allowed_stations) if allowed_stations is not None else None,
+            "requested_fmt": fmt,
+            "fallback_notice": fallback_notice,
+            "period_key": period_key,
+            "row_count": len(rows),
+        },
         fmt=stored_fmt,
         file_path=str(file_path),
         sha256=sha256_bytes(final_bytes),

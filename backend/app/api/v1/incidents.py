@@ -21,6 +21,7 @@ from ...models.dynamic import Notification
 from ...models.incidents import Incident, IncidentEvent, ACTIVE, OPERATORS
 from ...models.static import Station, Personnel
 from ...services.dispatch import candidates
+from ...services.ledger_service import record_workload_completion
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 DB = Annotated[AsyncSession, Depends(get_db)]
@@ -220,6 +221,16 @@ async def change(db, user, body, iid=""):
             if not body.note:
                 raise HTTPException(422, "Closure note required")
             row.closed_by, row.closed_at, row.closure_note, row.remind_at = user.user_id, now, body.note, None
+            if action == "Resolved" and row.responder_id:
+                await record_workload_completion(
+                    db,
+                    personnel_id=row.responder_id,
+                    on_date=now.date(),
+                    source_kind="EMERGENCY_WORK",
+                    source_id=row.id,
+                    su=1.5,
+                    is_night=False,
+                )
         if action != "Escalated":
             row.status = action
     row.updated_at = now

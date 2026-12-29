@@ -1,7 +1,7 @@
 """Leave apply/list/preflight(shockwave)/approve/reject/balance endpoints."""
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from engine import StatusDelta, run_shockwave
+from engine import StatusDelta, generate as engine_generate, replacements as engine_replacements, run_shockwave
 
 from ...core.audit import append_audit
 from ...core.db import get_db
@@ -22,12 +22,107 @@ from ...core.rbac import (
     require_roles,
 )
 from ...core.sse import emit_event
-from ...models.dynamic import LeaveBalance, LeaveRequest, Notification, StatusPeriod
-from ...models.static import Personnel
+from ...models.dynamic import (
+    Assignment,
+    LeaveBalance,
+    LeaveRequest,
+    Notification,
+    Roster,
+    RosterSlot,
+    StatusPeriod,
+)
+from ...models.static import DutyTemplate, Personnel
 from ...schemas.roster import LeaveCreate, LeaveDecision
+from ...services.availability import IST
 from ...services.snapshot_builder import build_station_snapshot
 
 router = APIRouter(prefix="/leave", tags=["leave"])
+
+
+def _split_days_by_year(start_d: date, end_d: date) -> Dict[int, Decimal]:
+    """Count inclusive leave days per calendar year (handles Dec->Jan year boundaries)."""
+    counts: Dict[int, int] = {}
+    cur = start_d
+    while cur <= end_d:
+        counts[cur.year] = counts.get(cur.year, 0) + 1
+        cur += timedelta(days=1)
+    return {yr: Decimal(n) for yr, n in counts.items()}
+
+
+async def _find_affected_assignments(
+    db: AsyncSession,
+    personnel_id: str,
+    station_id: int,
+    start_d: date,
+    end_d: date,
+    *,
+    include_candidates: bool = True,
+) -> List[Dict[str, Any]]:
+    """Find non-voided assignments overlapping [start_d, end_d] in non-superseded rosters."""
+    win_start = datetime.combine(start_d, time(0, 0), tzinfo=IST).astimezone(timezone.utc)
+    win_end = datetime.combine(end_d + timedelta(days=1), time(0, 0), tzinfo=IST).astimezone(timezone.utc)
+    rows = (
+        await db.execute(
+            select(Assignment, RosterSlot, Roster)
+            .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+            .join(Roster, Roster.id == RosterSlot.roster_id)
+            .where(
+                Assignment.personnel_id == personnel_id,
+                Assignment.voided.is_(False),
+                Roster.state.in_(("DRAFT", "PROPOSED", "APPROVED", "PUBLISHED")),
+                Assignment.during_start < win_end,
+                Assignment.during_end > win_start,
+            )
+            .order_by(Assignment.during_start.asc())
+        )
+    ).all()
+    if not rows:
+        return []
+
+    tpl_map = {t.id: t for t in (await db.execute(select(DutyTemplate))).scalars().all()}
+    p_map = {
+        p.id: p
+        for p in (await db.execute(select(Personnel).where(Personnel.station_id == station_id))).scalars().all()
+    }
+    affected: List[Dict[str, Any]] = []
+    cached_snaps: Dict[int, Any] = {}
+    for a, rs, r in rows:
+        tpl = tpl_map.get(rs.template_id)
+        item: Dict[str, Any] = {
+            "assignment_id": a.id,
+            "roster_id": r.id,
+            "roster_state": r.state,
+            "roster_version": r.version,
+            "slot_id": rs.id,
+            "slot_key": rs.slot_key,
+            "tpl_code": tpl.code if tpl else "",
+            "tpl_name_en": tpl.name_en if tpl else "Duty",
+            "during_start": a.during_start.isoformat() if a.during_start else None,
+            "during_end": a.during_end.isoformat() if a.during_end else None,
+            "candidates": [],
+        }
+        if include_candidates:
+            if r.id not in cached_snaps:
+                snap = await build_station_snapshot(db, r.station_id, r.start_date, r.end_date)
+                prop = engine_generate(snap)
+                cached_snaps[r.id] = (snap, prop)
+            snap, prop = cached_snaps[r.id]
+            cands = engine_replacements(snap, prop, rs.slot_key)
+            item["candidates"] = [
+                {
+                    "personnel_id": c.get("officer_id") or c.get("id"),
+                    "label": p_map[c["officer_id"]].label if c.get("officer_id") in p_map else c.get("officer_id"),
+                    "name_en": p_map[c["officer_id"]].name_en if c.get("officer_id") in p_map else "",
+                    "rank": p_map[c["officer_id"]].rank if c.get("officer_id") in p_map else "",
+                    "score": c.get("score", 0.0),
+                    "eligible": len(c.get("hard_violations") or []) == 0,
+                }
+                for c in cands
+                if (c.get("officer_id") or c.get("id")) != personnel_id
+                and len(c.get("hard_violations") or []) == 0
+            ][:5]
+        affected.append(item)
+    return affected
 
 
 @router.get("")
@@ -92,6 +187,36 @@ async def apply_leave(
         assert_station_scope(user, p.station_id)
     if body.end_date < body.start_date:
         raise HTTPException(status_code=400, detail="end_date must be >= start_date")
+
+    # Validate overlapping PENDING or APPROVED leave requests
+    overlap_lv = (
+        await db.execute(
+            select(LeaveRequest).where(
+                LeaveRequest.personnel_id == target_pid,
+                LeaveRequest.state.in_(("PENDING", "APPROVED")),
+                LeaveRequest.start_date <= body.end_date,
+                LeaveRequest.end_date >= body.start_date,
+            )
+        )
+    ).scalars().first()
+    if overlap_lv is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Overlaps existing {overlap_lv.state} leave #{overlap_lv.id} ({overlap_lv.start_date} to {overlap_lv.end_date})",
+        )
+
+    # Validate leave balance per calendar year (handles Dec->Jan boundary)
+    if body.kind != "W_OFF":
+        by_year = _split_days_by_year(body.start_date, body.end_date)
+        for yr, req_days in by_year.items():
+            bal = await db.get(LeaveBalance, (target_pid, yr, body.kind))
+            if bal is not None:
+                remaining = bal.credit - bal.used
+                if req_days > remaining:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Insufficient {body.kind} balance for {yr}: requested {float(req_days)}d, remaining {float(remaining)}d",
+                    )
 
     lv = LeaveRequest(
         personnel_id=target_pid,
@@ -187,10 +312,14 @@ async def preflight_leave(
         end=datetime.combine(lv.end_date, time(23, 59), tzinfo=timezone.utc),
     )
     report = run_shockwave(snap, [delta], horizon_hours=72)
+    affected = await _find_affected_assignments(
+        db, lv.personnel_id, p.station_id, lv.start_date, lv.end_date, include_candidates=True
+    )
     payload = {
-        "ok": report.ok,
+        "ok": report.ok and len(affected) == 0,
         "horizon_hours": report.horizon_hours,
         "elapsed_ms": round(report.elapsed_ms, 3),
+        "affected_assignments": affected,
         "first_cliff": (
             {
                 "block_id": report.first_cliff.block_id,
@@ -229,7 +358,7 @@ async def preflight_leave(
 async def approve_leave(
     leave_id: int,
     body: LeaveDecision = LeaveDecision(),
-    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.DYSP, Role.SP, Role.SYSADMIN)),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.DYSP, Role.SP)),
     db: AsyncSession = Depends(get_db),
 ):
     lv = await db.get(LeaveRequest, leave_id)
@@ -249,8 +378,8 @@ async def approve_leave(
         lv.reason = f"{lv.reason or ''} | Decision: {body.note}".strip(" |")
 
     # Auto-insert status_period so engine/board immediately exclude the officer
-    start_dt = datetime.combine(lv.start_date, time(0, 0), tzinfo=timezone.utc)
-    end_dt = datetime.combine(lv.end_date, time(23, 59), tzinfo=timezone.utc)
+    start_dt = datetime.combine(lv.start_date, time(0, 0), tzinfo=IST).astimezone(timezone.utc)
+    end_dt = datetime.combine(lv.end_date, time(23, 59), tzinfo=IST).astimezone(timezone.utc)
     db.add(
         StatusPeriod(
             personnel_id=lv.personnel_id,
@@ -263,11 +392,38 @@ async def approve_leave(
             created_by=user.user_id,
         )
     )
-    # Deduct leave balance
-    bal = await db.get(LeaveBalance, (lv.personnel_id, lv.start_date.year, lv.kind))
-    days_n = Decimal((lv.end_date - lv.start_date).days + 1)
-    if bal:
-        bal.used = bal.used + days_n
+    # Deduct leave balance per calendar year (supports year-boundary leave)
+    by_year = _split_days_by_year(lv.start_date, lv.end_date)
+    days_n = sum(by_year.values(), Decimal("0"))
+    if lv.kind != "W_OFF":
+        for yr, yr_days in by_year.items():
+            bal = await db.get(LeaveBalance, (lv.personnel_id, yr, lv.kind))
+            if bal is not None:
+                if yr_days > (bal.credit - bal.used):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Insufficient {lv.kind} balance for {yr}",
+                    )
+                bal.used = bal.used + yr_days
+
+    affected = await _find_affected_assignments(
+        db, lv.personnel_id, p.station_id, lv.start_date, lv.end_date, include_candidates=True
+    )
+    if affected:
+        db.add(
+            Notification(
+                to_role="SHO",
+                station_id=p.station_id,
+                kind="REPLACEMENT_REQUIRED",
+                payload={
+                    "leave_id": lv.id,
+                    "personnel_id": lv.personnel_id,
+                    "label": p.label,
+                    "affected_count": len(affected),
+                    "affected_slots": [a["slot_id"] for a in affected],
+                },
+            )
+        )
 
     db.add(
         Notification(
@@ -286,11 +442,78 @@ async def approve_leave(
         actor_role=user.role,
         acting_for=user.acting_for,
         station_id=p.station_id,
-        after={"state": "APPROVED", "days": float(days_n)},
+        after={"state": "APPROVED", "days": float(days_n), "affected_assignments": len(affected)},
+        reason=body.note,
         ip=user.ip,
     )
     await db.commit()
     await emit_event("board.delta", {"station_id": p.station_id, "leave_approved": lv.id}, station_id=p.station_id, db=db)
+    return {"ok": True, "id": lv.id, "state": lv.state, "affected_assignments": affected}
+
+
+@router.post("/{leave_id}/cancel")
+async def cancel_leave(
+    leave_id: int,
+    body: LeaveDecision = LeaveDecision(),
+    user: UserPrincipal = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    lv = await db.get(LeaveRequest, leave_id)
+    if lv is None:
+        raise HTTPException(status_code=404, detail="Leave request not found")
+    p = await db.get(Personnel, lv.personnel_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail="Personnel not found")
+    if user.role == Role.PERSONNEL.value:
+        if user.personnel_id != lv.personnel_id:
+            raise HTTPException(status_code=403, detail="Cannot cancel another officer's leave")
+    else:
+        assert_station_scope(user, p.station_id)
+    if lv.state not in {"PENDING", "APPROVED"}:
+        raise HTTPException(status_code=409, detail=f"Cannot cancel leave in state {lv.state}")
+
+    prev_state = lv.state
+    lv.state = "CANCELLED"
+    if body.note:
+        lv.reason = f"{lv.reason or ''} | Cancelled: {body.note}".strip(" |")
+
+    if prev_state == "APPROVED":
+        # Restore balance per year and cancel linked StatusPeriod rows
+        if lv.kind != "W_OFF":
+            for yr, yr_days in _split_days_by_year(lv.start_date, lv.end_date).items():
+                bal = await db.get(LeaveBalance, (lv.personnel_id, yr, lv.kind))
+                if bal is not None:
+                    bal.used = max(Decimal("0.0"), bal.used - yr_days)
+        sps = (
+            await db.execute(
+                select(StatusPeriod).where(
+                    StatusPeriod.personnel_id == lv.personnel_id,
+                    StatusPeriod.source == "LEAVE_APPROVAL",
+                    StatusPeriod.ref_id == lv.id,
+                    StatusPeriod.cancelled.is_(False),
+                )
+            )
+        ).scalars().all()
+        for sp in sps:
+            sp.cancelled = True
+            sp.reason = body.note or "LEAVE_CANCELLED"
+
+    await append_audit(
+        db,
+        action="LEAVE_CANCEL",
+        entity="leave_request",
+        entity_id=str(lv.id),
+        actor=user.user_id,
+        actor_role=user.role,
+        acting_for=user.acting_for,
+        station_id=p.station_id,
+        before={"state": prev_state},
+        after={"state": "CANCELLED"},
+        reason=body.note,
+        ip=user.ip,
+    )
+    await db.commit()
+    await emit_event("board.delta", {"station_id": p.station_id, "leave_cancelled": lv.id}, station_id=p.station_id, db=db)
     return {"ok": True, "id": lv.id, "state": lv.state}
 
 
@@ -298,7 +521,7 @@ async def approve_leave(
 async def reject_leave(
     leave_id: int,
     body: LeaveDecision = LeaveDecision(),
-    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.DYSP, Role.SP, Role.SYSADMIN)),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.DYSP, Role.SP)),
     db: AsyncSession = Depends(get_db),
 ):
     lv = await db.get(LeaveRequest, leave_id)

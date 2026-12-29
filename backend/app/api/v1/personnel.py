@@ -21,7 +21,7 @@ from ...core.rbac import (
     require_roles,
 )
 from ...core.security import decrypt_pii, encrypt_pii, mask_address, mask_phone
-from ...models.dynamic import Assignment, CoffCredit, LeaveBalance, RosterSlot, StrainLedger
+from ...models.dynamic import Assignment, CoffCredit, LeaveBalance, Roster, RosterSlot, StrainLedger, WorkloadReceipt
 from ...models.static import DutyTemplate, Personnel, PersonnelSkill, ServiceEvent, Station
 from ...schemas.personnel import (
     PersonnelCreate,
@@ -49,18 +49,24 @@ async def get_my_duties(
     p = await db.get(Personnel, user.personnel_id)
     station_name = st_map[p.station_id].name_en if (p and p.station_id in st_map) else ""
 
+    # Only expose duties from PUBLISHED rosters so DRAFT/PROPOSED/APPROVED rosters stay out of personal duties
     as_rows = (
         await db.execute(
-            select(Assignment, RosterSlot)
+            select(Assignment, RosterSlot, Roster)
             .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
-            .where(Assignment.personnel_id == user.personnel_id, Assignment.voided.is_(False))
+            .join(Roster, Roster.id == RosterSlot.roster_id)
+            .where(
+                Assignment.personnel_id == user.personnel_id,
+                Assignment.voided.is_(False),
+                Roster.state == "PUBLISHED",
+            )
             .order_by(Assignment.during_start.asc())
             .limit(days * 2)
         )
     ).all()
 
     duties: List[Dict[str, Any]] = []
-    for a, rs in as_rows:
+    for a, rs, r in as_rows:
         tpl = tpl_map.get(rs.template_id)
         partner_row = (
             await db.execute(
@@ -82,6 +88,10 @@ async def get_my_duties(
         )
         duties.append(
             {
+                "id": a.id,
+                "assignment_id": a.id,
+                "roster_id": r.id,
+                "roster_version": r.version,
                 "slot_id": rs.id,
                 "date": st_dt.date().isoformat() if st_dt else "",
                 "tpl_code": tpl.code if tpl else "",
@@ -91,10 +101,58 @@ async def get_my_duties(
                 "location": station_name,
                 "is_night": bool(tpl.is_night) if tpl else False,
                 "partner": partner_row.label if partner_row else None,
-                "status": "ASSIGNED",
+                "status": "PUBLISHED",
+                "acknowledged_at": a.acknowledged_at.isoformat() if a.acknowledged_at else None,
             }
         )
     return duties
+
+
+@me_router.post("/duties/{assignment_id}/acknowledge")
+async def acknowledge_my_duty(
+    assignment_id: int,
+    user: UserPrincipal = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allow an officer to acknowledge a published personal duty assignment."""
+    if not user.personnel_id:
+        raise HTTPException(status_code=403, detail="No personnel profile linked to this account")
+    row = (
+        await db.execute(
+            select(Assignment, RosterSlot, Roster)
+            .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+            .join(Roster, Roster.id == RosterSlot.roster_id)
+            .where(
+                Assignment.id == assignment_id,
+                Assignment.personnel_id == user.personnel_id,
+                Assignment.voided.is_(False),
+                Roster.state == "PUBLISHED",
+            )
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Published duty assignment not found")
+    asn, _rs, roster = row
+    if asn.acknowledged_at is None:
+        asn.acknowledged_at = datetime.now(timezone.utc)
+        await append_audit(
+            db,
+            action="DUTY_ACKNOWLEDGE",
+            entity="assignment",
+            entity_id=str(asn.id),
+            actor=user.user_id,
+            actor_role=user.role,
+            station_id=roster.station_id,
+            after={"acknowledged_at": asn.acknowledged_at.isoformat(), "roster_id": roster.id},
+            ip=user.ip,
+        )
+        await db.commit()
+    return {
+        "ok": True,
+        "assignment_id": asn.id,
+        "roster_id": roster.id,
+        "acknowledged_at": asn.acknowledged_at.isoformat(),
+    }
 
 
 def _serialize_personnel(
@@ -372,10 +430,13 @@ async def add_service_event(
         created_by=user.user_id,
     )
     db.add(ev)
-    if body.kind == "TRANSFER" and body.to_station:
-        p.station_id = body.to_station
-    if body.kind == "PROMOTION" and body.to_rank:
-        p.rank = body.to_rank
+    # Only apply immediate posting/rank mutation when effective_start <= today;
+    # future-dated transfers/promotions are applied on their effective dates by availability & snapshot_builder.
+    if body.effective_start <= date.today():
+        if body.kind == "TRANSFER" and body.to_station:
+            p.station_id = body.to_station
+        if body.kind == "PROMOTION" and body.to_rank:
+            p.rank = body.to_rank
     await append_audit(
         db,
         action=f"SERVICE_EVENT_{body.kind}",
@@ -512,6 +573,17 @@ async def get_ledger(
             }
         )
 
+    receipts = (
+        await db.execute(
+            select(WorkloadReceipt)
+            .where(WorkloadReceipt.personnel_id == personnel_id)
+            .order_by(WorkloadReceipt.on_date.desc())
+        )
+    ).scalars().all()
+    completed_su = round(sum(float(r.su or 0) for r in receipts if r.source_kind == "COMPLETED_DUTY"), 2)
+    emergency_su = round(sum(float(r.su or 0) for r in receipts if r.source_kind == "EMERGENCY_WORK"), 2)
+    cancelled_count = sum(1 for r in receipts if r.source_kind == "CANCELLED_DUTY")
+
     total_su = round(sum(float(r.su or 0) for r in sl_rows), 2)
     nights = sum(int(r.nights or 0) for r in sl_rows)
     return {
@@ -520,6 +592,14 @@ async def get_ledger(
         "su_28d": total_su,
         "nights_28d": nights,
         "station_median_su": round(median_su, 2),
+        "workload_breakdown": {
+            "planned_count": len(duties),
+            "completed_su": completed_su,
+            "emergency_su": emergency_su,
+            "cancelled_count": cancelled_count,
+            "completed_count": sum(1 for r in receipts if r.source_kind == "COMPLETED_DUTY"),
+            "emergency_count": sum(1 for r in receipts if r.source_kind == "EMERGENCY_WORK"),
+        },
         "coff_escrow_count": sum(1 for c in coff_rows if c.state == "ESCROW"),
         "coff_credits": [
             {

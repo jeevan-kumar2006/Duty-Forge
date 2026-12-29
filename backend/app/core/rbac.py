@@ -34,6 +34,121 @@ DISTRICT_ROLES: Set[str] = {Role.SP.value, Role.DYSP.value, Role.DCRB.value, Rol
 STATION_ADMIN_ROLES: Set[str] = {Role.SHO.value, Role.ACTING_PSI.value, Role.SYSADMIN.value}
 WRITER_ROLES: Set[str] = {Role.SW.value, Role.ASW.value, Role.SHO.value, Role.ACTING_PSI.value, Role.SYSADMIN.value}
 
+# Shared 9-role capability matrix (Engineering Guide Page 2)
+ROLE_HOME_WORKSPACE: dict[str, str] = {
+    Role.SP.value: "district",
+    Role.DYSP.value: "subdivision",
+    Role.SHO.value: "command",
+    Role.ACTING_PSI.value: "delegated",
+    Role.SW.value: "station",
+    Role.ASW.value: "tasks",
+    Role.PERSONNEL.value: "me",
+    Role.DCRB.value: "analytics",
+    Role.SYSADMIN.value: "sysadmin",
+}
+
+ROLE_BASE_CAPABILITIES: dict[str, frozenset[str]] = {
+    Role.SP.value: frozenset({
+        "district:command",
+        "district:read",
+        "incidents:dispatch",
+        "incidents:read",
+        "reports:export",
+        "analytics:read",
+        "audit:read",
+        "roster:approve",
+        "roster:publish",
+        "leave:decide",
+        "board:read",
+    }),
+    Role.DYSP.value: frozenset({
+        "subdivision:ops",
+        "district:read",
+        "incidents:dispatch",
+        "incidents:read",
+        "reports:export",
+        "analytics:read",
+        "leave:decide",
+        "board:read",
+    }),
+    Role.SHO.value: frozenset({
+        "station:command",
+        "station:admin",
+        "attendance:write",
+        "requirements:write",
+        "roster:draft",
+        "roster:submit",
+        "roster:approve",
+        "roster:publish",
+        "roster:override",
+        "leave:decide",
+        "incidents:dispatch",
+        "incidents:read",
+        "reports:export",
+        "board:read",
+        "rules:write",
+        "self:duty",
+    }),
+    # ACTING_PSI operational capabilities are granted ONLY when an active StationCharge exists
+    Role.ACTING_PSI.value: frozenset({
+        "delegated:command",
+        "board:read",
+        "self:duty",
+    }),
+    Role.SW.value: frozenset({
+        "station:admin",
+        "attendance:write",
+        "requirements:write",
+        "roster:draft",
+        "roster:submit",
+        "board:read",
+        "self:duty",
+    }),
+    Role.ASW.value: frozenset({
+        "assigned:tasks",
+        "attendance:write",
+        "records:assist",
+        "board:read",
+        "self:duty",
+    }),
+    Role.PERSONNEL.value: frozenset({
+        "self:duty",
+    }),
+    Role.DCRB.value: frozenset({
+        "analytics:read",
+        "district:read",
+        "reports:export",
+        "audit:read",
+        "board:read",
+    }),
+    # SYSADMIN manages accounts/grants/config/health; operational approvals require separate authority
+    Role.SYSADMIN.value: frozenset({
+        "sysadmin:manage",
+        "district:read",
+        "reports:export",
+        "audit:read",
+        "rules:write",
+        "board:read",
+    }),
+}
+
+ACTING_PSI_DELEGATED_CAPABILITIES: frozenset[str] = frozenset({
+    "station:command",
+    "station:admin",
+    "attendance:write",
+    "requirements:write",
+    "roster:draft",
+    "roster:submit",
+    "roster:approve",
+    "roster:publish",
+    "roster:override",
+    "leave:decide",
+    "incidents:dispatch",
+    "incidents:read",
+    "reports:export",
+    "rules:write",
+})
+
 
 @dataclass(frozen=True)
 class ScopeGrant:
@@ -47,13 +162,29 @@ class UserPrincipal:
     user_id: str
     username: str
     role: str
+    display_name: Optional[str] = None
     personnel_id: Optional[str] = None
     station_ids: Set[int] = field(default_factory=set)
     subdivision_ids: Set[int] = field(default_factory=set)
     district_ids: Set[int] = field(default_factory=set)
     acting_for: Optional[str] = None
+    acting_for_name: Optional[str] = None
     acting_station_ids: Set[int] = field(default_factory=set)
+    acting_until: Optional[datetime] = None
+    capabilities: Set[str] = field(default_factory=set)
     ip: Optional[str] = None
+
+    @property
+    def home_workspace(self) -> str:
+        return ROLE_HOME_WORKSPACE.get(self.role, "me")
+
+    @property
+    def has_active_delegation(self) -> bool:
+        if not (self.acting_station_ids or self.acting_for):
+            return False
+        if self.acting_until is not None and _as_utc(self.acting_until) < datetime.now(timezone.utc):
+            return False
+        return True
 
     @property
     def is_district_wide(self) -> bool:
@@ -70,18 +201,19 @@ class UserPrincipal:
             return True
         return False
 
+    def has_capability(self, cap: str) -> bool:
+        return cap in self.capabilities
+
     def has_any_role(self, allowed: Iterable[str | Role]) -> bool:
         allowed_set = {r.value if isinstance(r, Role) else r for r in allowed}
+        if self.role == Role.ACTING_PSI.value:
+            # Delegated command roles require an active non-expired StationCharge grant
+            if self.role in allowed_set or Role.SHO.value in allowed_set:
+                if self.has_active_delegation:
+                    return True
+                # Without active delegation, ACTING_PSI retains only non-command self-service
+                return False
         if self.role in allowed_set:
-            return True
-        # Acting PSI-1 with active station charge holds SHO authority for that station
-        if (
-            self.role == Role.ACTING_PSI.value
-            and Role.SHO.value in allowed_set
-            and bool(self.acting_station_ids or self.acting_for)
-        ):
-            return True
-        if Role.SW.value in allowed_set and self.role == Role.ASW.value:
             return True
         return False
 
@@ -99,13 +231,107 @@ class UserPrincipal:
         return False
 
 
+async def build_principal_for_user(
+    db: AsyncSession,
+    user: Any,
+    *,
+    ip: Optional[str] = None,
+) -> UserPrincipal:
+    from ..models.auth import AppUser, UserScope
+    from ..models.static import Station, StationCharge
+
+    scopes_res = await db.execute(select(UserScope).where(UserScope.user_id == user.id))
+    scopes = scopes_res.scalars().all()
+    station_ids: Set[int] = set()
+    subdivision_ids: Set[int] = set()
+    district_ids: Set[int] = set()
+
+    for sc in scopes:
+        if sc.station_id is not None:
+            station_ids.add(sc.station_id)
+        if sc.subdivision_id is not None:
+            subdivision_ids.add(sc.subdivision_id)
+        if sc.district_id is not None:
+            district_ids.add(sc.district_id)
+
+    # District grants must not widen the subdivision supervisor's jurisdiction.
+    if user.role == Role.DYSP.value:
+        district_ids.clear()
+        station_ids.clear()
+    # Expand subdivision scopes into concrete station_ids for convenient filtering
+    if subdivision_ids:
+        st_res = await db.execute(select(Station.id).where(Station.subdivision_id.in_(subdivision_ids)))
+        station_ids.update(st_res.scalars().all())
+    if district_ids:
+        st_res = await db.execute(select(Station.id))
+        station_ids.update(st_res.scalars().all())
+
+    # Resolve Acting PSI-1 station_charge delegation and expiry
+    acting_for: Optional[str] = None
+    acting_for_name: Optional[str] = None
+    acting_station_ids: Set[int] = set()
+    acting_until: Optional[datetime] = None
+    if user.personnel_id and user.role in {Role.ACTING_PSI.value, Role.SHO.value}:
+        now = datetime.now(timezone.utc)
+        ch_res = await db.execute(
+            select(StationCharge).where(
+                StationCharge.personnel_id == user.personnel_id,
+                StationCharge.acting.is_(True),
+            )
+        )
+        for ch in ch_res.scalars().all():
+            start_ok = ch.during_start is None or _as_utc(ch.during_start) <= now
+            end_ok = ch.during_end is None or _as_utc(ch.during_end) >= now
+            if start_ok and end_ok:
+                acting_station_ids.add(ch.station_id)
+                station_ids.add(ch.station_id)
+                if ch.during_end is not None:
+                    end_utc = _as_utc(ch.during_end)
+                    if acting_until is None or end_utc > acting_until:
+                        acting_until = end_utc
+                # Find the nominal SHO / PI for this station to record as acting_for
+                pi_res = await db.execute(
+                    select(AppUser).join(UserScope, UserScope.user_id == AppUser.id).where(
+                        AppUser.role == Role.SHO.value,
+                        UserScope.station_id == ch.station_id,
+                    )
+                )
+                sho_user = pi_res.scalars().first()
+                acting_for = str(sho_user.id) if sho_user else f"station_charge:{ch.station_id}"
+                acting_for_name = (sho_user.display_name or sho_user.username) if sho_user else f"Station {ch.station_id} SHO"
+
+    caps: Set[str] = set(ROLE_BASE_CAPABILITIES.get(user.role, frozenset()))
+    if user.role == Role.ACTING_PSI.value and acting_station_ids:
+        caps.update(ACTING_PSI_DELEGATED_CAPABILITIES)
+    if user.personnel_id:
+        caps.add("self:duty")
+    else:
+        caps.discard("self:duty")
+
+    return UserPrincipal(
+        user_id=str(user.id),
+        username=user.username,
+        role=user.role,
+        display_name=user.display_name,
+        personnel_id=str(user.personnel_id) if user.personnel_id else None,
+        station_ids=station_ids,
+        subdivision_ids=subdivision_ids,
+        district_ids=district_ids,
+        acting_for=acting_for,
+        acting_for_name=acting_for_name,
+        acting_station_ids=acting_station_ids,
+        acting_until=acting_until,
+        capabilities=caps,
+        ip=ip,
+    )
+
+
 async def _load_principal(
     request: Request,
     creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> UserPrincipal:
-    from ..models.auth import AppUser, UserScope
-    from ..models.static import Station, StationCharge
+    from ..models.auth import AppUser
 
     token: Optional[str] = None
     if creds is not None and creds.scheme.lower() == "bearer":
@@ -138,72 +364,8 @@ async def _load_principal(
     if user is None or user.disabled:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive or not found")
 
-    scopes_res = await db.execute(select(UserScope).where(UserScope.user_id == user.id))
-    scopes = scopes_res.scalars().all()
-    station_ids: Set[int] = set()
-    subdivision_ids: Set[int] = set()
-    district_ids: Set[int] = set()
-
-    for sc in scopes:
-        if sc.station_id is not None:
-            station_ids.add(sc.station_id)
-        if sc.subdivision_id is not None:
-            subdivision_ids.add(sc.subdivision_id)
-        if sc.district_id is not None:
-            district_ids.add(sc.district_id)
-
-    # District grants must not widen the subdivision supervisor's jurisdiction.
-    if user.role == Role.DYSP.value:
-        district_ids.clear()
-        station_ids.clear()
-    # Expand subdivision scopes into concrete station_ids for convenient filtering
-    if subdivision_ids:
-        st_res = await db.execute(select(Station.id).where(Station.subdivision_id.in_(subdivision_ids)))
-        station_ids.update(st_res.scalars().all())
-    if district_ids:
-        st_res = await db.execute(select(Station.id))
-        station_ids.update(st_res.scalars().all())
-
-    # Resolve Acting PSI-1 station_charge delegation
-    acting_for: Optional[str] = None
-    acting_station_ids: Set[int] = set()
-    if user.personnel_id and user.role in {Role.ACTING_PSI.value, Role.SHO.value}:
-        now = datetime.now(timezone.utc)
-        ch_res = await db.execute(
-            select(StationCharge).where(
-                StationCharge.personnel_id == user.personnel_id,
-                StationCharge.acting.is_(True),
-            )
-        )
-        for ch in ch_res.scalars().all():
-            start_ok = ch.during_start is None or _as_utc(ch.during_start) <= now
-            end_ok = ch.during_end is None or _as_utc(ch.during_end) >= now
-            if start_ok and end_ok:
-                acting_station_ids.add(ch.station_id)
-                station_ids.add(ch.station_id)
-                # Find the nominal SHO / PI for this station to record as acting_for
-                pi_res = await db.execute(
-                    select(AppUser.id).join(UserScope, UserScope.user_id == AppUser.id).where(
-                        AppUser.role == Role.SHO.value,
-                        UserScope.station_id == ch.station_id,
-                    )
-                )
-                sho_uid = pi_res.scalars().first()
-                acting_for = str(sho_uid) if sho_uid else f"station_charge:{ch.station_id}"
-
     ip = request.client.host if request.client else None
-    return UserPrincipal(
-        user_id=str(user.id),
-        username=user.username,
-        role=user.role,
-        personnel_id=str(user.personnel_id) if user.personnel_id else None,
-        station_ids=station_ids,
-        subdivision_ids=subdivision_ids,
-        district_ids=district_ids,
-        acting_for=acting_for,
-        acting_station_ids=acting_station_ids,
-        ip=ip,
-    )
+    return await build_principal_for_user(db, user, ip=ip)
 
 
 def _as_utc(dt: datetime) -> datetime:

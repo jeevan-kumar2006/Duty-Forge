@@ -1,43 +1,49 @@
 import React, { useState } from 'react';
-import { Shield, Lock, Globe, ArrowRight } from 'lucide-react';
+import { Shield, Lock, Globe, ArrowRight, WifiOff, Server } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
 import { DEMO_USERS } from '../api/demoData';
+import { ApiError } from '../api/client';
 import { Badge, Button } from '../components/ui';
 
 export const LoginPage: React.FC = () => {
-  const { login } = useAuth();
+  const { login, offlineDemo, setOfflineDemoMode } = useAuth();
   const { lang, toggleLang, t } = useI18n();
   const [username, setUsername] = useState('sho');
   const [password, setPassword] = useState('Demo@2026');
   const [error, setError] = useState<string | null>(null);
+  const [networkFailed, setNetworkFailed] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const attemptLogin = async (u: string, p: string) => {
     setError(null);
+    setNetworkFailed(false);
     setBusy(true);
     try {
-      await login(username.trim(), password);
-    } catch {
-      setError(t('login.invalidCreds'));
+      await login(u, p);
+    } catch (err) {
+      if (err instanceof ApiError && err.isNetworkError) {
+        setNetworkFailed(true);
+        setError(err.message);
+      } else if (err instanceof ApiError && err.status === 401) {
+        setError(t('login.invalidCreds'));
+      } else {
+        setError(err instanceof Error ? err.message : t('login.invalidCreds'));
+      }
     } finally {
       setBusy(false);
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await attemptLogin(username.trim(), password);
+  };
+
   const quickLogin = async (u: string) => {
     setUsername(u);
     setPassword('Demo@2026');
-    setError(null);
-    setBusy(true);
-    try {
-      await login(u, 'Demo@2026');
-    } catch {
-      setError(t('login.invalidCreds'));
-    } finally {
-      setBusy(false);
-    }
+    await attemptLogin(u, 'Demo@2026');
   };
 
   return (
@@ -66,8 +72,11 @@ export const LoginPage: React.FC = () => {
         <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-12 bg-white rounded-xl shadow-lg border border-slate-200 overflow-hidden">
           {/* Left Form */}
           <div className="md:col-span-6 p-7 flex flex-col justify-center">
-            <div className="flex items-center gap-2 mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <Badge tone="navy">Shivamogga District Police</Badge>
+              <Badge tone={offlineDemo ? 'warning' : 'success'}>
+                {offlineDemo ? 'Labelled Offline Demo Mode' : 'Live Backend Mode'}
+              </Badge>
             </div>
             <h1 className="text-xl font-bold text-navy-900">{t('login.heading')}</h1>
             <p className="text-xs text-slate-500 mt-1 mb-6">{t('login.subheading')}</p>
@@ -99,8 +108,28 @@ export const LoginPage: React.FC = () => {
               </div>
 
               {error && (
-                <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
-                  {error}
+                <div role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2 space-y-2">
+                  <div>{error}</div>
+                  {networkFailed && !offlineDemo && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button type="button" size="sm" onClick={() => attemptLogin(username.trim(), password)}>
+                        Retry Live Connection
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setOfflineDemoMode(true);
+                          setError(null);
+                          setNetworkFailed(false);
+                        }}
+                      >
+                        <WifiOff className="w-3.5 h-3.5" />
+                        Switch to Labelled Demo Mode
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -110,9 +139,30 @@ export const LoginPage: React.FC = () => {
               </Button>
             </form>
 
-            <div className="mt-6 pt-4 border-t border-slate-100 flex items-center gap-2 text-[11px] text-slate-500">
-              <Shield className="w-3.5 h-3.5 text-navy-700 shrink-0" />
-              <span>Role-based station and district access control</span>
+            <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span className="flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-navy-700 shrink-0" />
+                <span>Role-based station &amp; district access</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setOfflineDemoMode(!offlineDemo);
+                  setError(null);
+                  setNetworkFailed(false);
+                }}
+                className="inline-flex items-center gap-1 text-navy-800 hover:underline font-semibold"
+              >
+                {offlineDemo ? (
+                  <>
+                    <Server className="w-3 h-3" /> Use Live Backend
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="w-3 h-3" /> Try Offline Demo
+                  </>
+                )}
+              </button>
             </div>
           </div>
 

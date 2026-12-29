@@ -31,6 +31,7 @@ from ..models.dynamic import (
     StrainLedger,
 )
 from ..models.static import ContinuityPin, DutyTemplate, Personnel, PersonnelSkill, Station
+from .availability import IST, resolve_effective_officers
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -45,13 +46,14 @@ def _parse_hhmm(val: str) -> time:
 
 
 def _block_times(on_date: date, start_str: str, end_str: str) -> Tuple[datetime, datetime, bool]:
+    """Interpret shift times in IST (Asia/Kolkata) and store/return UTC datetimes."""
     st_t = _parse_hhmm(start_str)
     en_t = _parse_hhmm(end_str)
-    start_dt = datetime.combine(on_date, st_t, tzinfo=timezone.utc)
+    start_ist = datetime.combine(on_date, st_t, tzinfo=IST)
     is_night = en_t <= st_t
     end_date = on_date + timedelta(days=1) if is_night else on_date
-    end_dt = datetime.combine(end_date, en_t, tzinfo=timezone.utc)
-    return start_dt, end_dt, is_night
+    end_ist = datetime.combine(end_date, en_t, tzinfo=IST)
+    return start_ist.astimezone(timezone.utc), end_ist.astimezone(timezone.utc), is_night
 
 
 def _build_composition(raw: Any) -> Optional[Tuple[CompositionMember, ...]]:
@@ -94,18 +96,18 @@ async def build_station_snapshot(
     holiday_set: Set[str] = {d.isoformat() for d in (holidays or ())}
     as_of_dt = _as_utc(as_of) if as_of else datetime.combine(start_date, time(8, 0), tzinfo=timezone.utc)
 
-    # Personnel + skills
-    p_res = await db.execute(
-        select(Personnel).where(Personnel.station_id == station_id, Personnel.active.is_(True))
+    # Personnel + skills (honoring effective-dated transfers & promotions on start_date)
+    eff_by_st = await resolve_effective_officers(db, [station_id], start_date, include_auxiliary=True)
+    eff_officers = eff_by_st.get(station_id, [])
+    eff_map = {o.id: o for o in eff_officers}
+    p_ids = list(eff_map.keys())
+    people = (
+        list((await db.execute(select(Personnel).where(Personnel.id.in_(p_ids)))).scalars().all())
+        if p_ids
+        else []
     )
-    people = list(p_res.scalars().all())
-    p_ids = [p.id for p in people]
 
-    skills_map: Dict[str, Set[str]] = {pid: set() for pid in p_ids}
-    if p_ids:
-        sk_res = await db.execute(select(PersonnelSkill).where(PersonnelSkill.personnel_id.in_(p_ids)))
-        for sk in sk_res.scalars().all():
-            skills_map.setdefault(sk.personnel_id, set()).add(sk.skill)
+    skills_map: Dict[str, Set[str]] = {pid: set(eff_map[pid].skills) for pid in p_ids}
 
     # Continuity pins
     pins_map: Dict[str, Dict[str, str]] = {pid: {} for pid in p_ids}
@@ -234,15 +236,16 @@ async def build_station_snapshot(
     rollcall_ids = frozenset(rc_ids) if rc_ids else None
 
     officers: List[Officer] = []
-    for p in sorted(people, key=lambda x: (x.rank, x.belt_no, x.id)):
+    for p in sorted(people, key=lambda x: (eff_map[x.id].rank, x.belt_no, x.id)):
+        eff = eff_map[p.id]
         service_yrs = max(0.0, (start_date - p.doj).days / 365.25)
         officers.append(
             Officer(
                 id=p.id,
-                rank=p.rank,
+                rank=eff.rank,
                 gender=p.gender,
                 cadre=p.cadre,
-                aux=bool(p.is_auxiliary or p.rank == "HG"),
+                aux=eff.is_auxiliary,
                 skills=frozenset(skills_map.get(p.id, ())),
                 service_yrs=round(service_yrs, 2),
                 pins=pins_map.get(p.id, {}),
@@ -291,10 +294,11 @@ async def build_station_snapshot(
             )
         cur += timedelta(days=1)
 
-    # Duty requirements -> SlotSpec list
+    # Duty requirements -> SlotSpec list (excluding cancelled requirements)
     req_res = await db.execute(
         select(DutyRequirement).where(
             DutyRequirement.station_id == station_id,
+            DutyRequirement.cancelled.is_(False),
             DutyRequirement.start_date <= end_date,
             DutyRequirement.end_date >= start_date,
         )
@@ -310,11 +314,14 @@ async def build_station_snapshot(
         if tpl_filter is not None and tpl.code not in tpl_filter:
             continue
         req_dow = set(req.dow if isinstance(req.dow, list) else [0, 1, 2, 3, 4, 5, 6])
+        req_holidays = holiday_set | {str(h) for h in (req.holidays or ())}
+        allowed_ranks = frozenset(req.rank_mix or tpl.allowed_ranks or ("PC", "HC"))
+        skill_req = frozenset(req.skill_overrides if req.skill_overrides is not None else (tpl.skill_req or ()))
         cur = max(start_date, req.start_date)
         last = min(end_date, req.end_date)
         while cur <= last:
             if cur.weekday() in req_dow:
-                is_hol = cur.isoformat() in holiday_set
+                is_hol = cur.isoformat() in req_holidays
                 headcount = int(req.headcount)
                 if tpl.court_scaling:
                     headcount = scale_court_headcount(headcount, cur, cfg, is_holiday=is_hol)
@@ -339,9 +346,9 @@ async def build_station_snapshot(
                                 is_night=is_night,
                                 criticality=tpl.criticality,
                                 strain_su=float(tpl.strain_su),
-                                allowed_ranks=frozenset(tpl.allowed_ranks or ("PC", "HC")),
-                                skill_req=frozenset(tpl.skill_req or ()),
-                                preferred_skills=frozenset(tpl.skill_req or ()),
+                                allowed_ranks=allowed_ranks,
+                                skill_req=skill_req,
+                                preferred_skills=skill_req,
                                 gender_req=tpl.gender_req,
                                 min_service_yrs=float(tpl.min_service_yrs or 0),
                                 composition=comp,

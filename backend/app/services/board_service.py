@@ -29,6 +29,9 @@ from ..models.static import (
 )
 
 
+from .availability import compute_station_availability, ist_day_bounds_utc
+
+
 def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
@@ -125,7 +128,7 @@ async def build_station_board(
         for sp in sp_res.scalars().all():
             status_by_pid[sp.personnel_id] = sp
 
-    # Assignments overlapping on_date
+    # Published assignments overlapping on_date
     tpl_res = await db.execute(
         select(DutyTemplate).where(
             (DutyTemplate.station_id == station_id) | (DutyTemplate.station_id.is_(None))
@@ -140,6 +143,7 @@ async def build_station_board(
             .join(Roster, Roster.id == RosterSlot.roster_id)
             .where(
                 Roster.station_id == station_id,
+                Roster.state == "PUBLISHED",
                 Assignment.voided.is_(False),
                 Assignment.during_start <= day_end,
                 Assignment.during_end >= day_start,
@@ -264,6 +268,9 @@ async def build_station_board(
     else:
         effective_delta = delta
 
+    win_start, win_end = ist_day_bounds_utc(on_date)
+    avail = await compute_station_availability(db, station_id, win_start, win_end)
+
     return {
         "station": {
             "id": station.id,
@@ -280,6 +287,8 @@ async def build_station_board(
             "ood": ood_by_rank,
             "vacant": vacant,
             "present": present_by_rank,
+            "available": {r: avail.by_rank[r]["available"] for r in REGULAR_RANKS},
+            "deployed": {r: avail.by_rank[r]["deployed"] for r in REGULAR_RANKS},
         },
         "cases": cases,
         "supervision": supervision,

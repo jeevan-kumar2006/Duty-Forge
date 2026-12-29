@@ -108,6 +108,11 @@ class DutyRequirement(Base):
     dow: Mapped[List[int]] = mapped_column(JSON, nullable=False, default=lambda: [0, 1, 2, 3, 4, 5, 6])
     headcount: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
     priority: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=50)
+    location: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    rank_mix: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
+    skill_overrides: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
+    holidays: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
+    cancelled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class Roster(Base):
@@ -127,6 +132,7 @@ class Roster(Base):
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="DRAFT")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    parent_roster_id: Mapped[Optional[int]] = mapped_column(ForeignKey("roster.id"), nullable=True)
     engine_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     rule_config_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     snapshot_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
@@ -188,6 +194,7 @@ class Assignment(Base):
     dual_charge_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="ENGINE")
     voided: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     explain: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
@@ -288,6 +295,26 @@ class StrainLedger(Base):
     su: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
     nights: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
     decayed: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False, default=Decimal("0.00"))
+
+
+class WorkloadReceipt(Base):
+    """Idempotency ledger receipt preventing duplicate workload accounting on retries."""
+
+    __tablename__ = "workload_receipt"
+    __table_args__ = (
+        CheckConstraint(
+            "source_kind IN ('COMPLETED_DUTY','EMERGENCY_WORK','CANCELLED_DUTY')",
+            name="ck_workload_receipt_kind",
+        ),
+    )
+
+    personnel_id: Mapped[str] = mapped_column(ForeignKey("personnel.id", ondelete="CASCADE"), primary_key=True)
+    source_kind: Mapped[str] = mapped_column(String(24), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    on_date: Mapped[date] = mapped_column(Date, nullable=False)
+    su: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
+    is_night: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
 
 
 class DominoPlan(Base):

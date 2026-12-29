@@ -38,11 +38,36 @@ async def lifespan(_app: FastAPI):
     if settings.is_sqlite:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-            # Older local installs use create_all rather than Alembic.
-            columns = await conn.run_sync(lambda sync: {c["name"] for c in inspect(sync).get_columns("station")})
-            for name, kind in (("latitude", "FLOAT"), ("longitude", "FLOAT"), ("location_source", "VARCHAR(16)")):
-                if name not in columns:
-                    await conn.exec_driver_sql(f"ALTER TABLE station ADD COLUMN {name} {kind}")
+            # Older local installs use create_all rather than Alembic; add any new columns idempotently.
+            table_upgrades = {
+                "station": (
+                    ("latitude", "FLOAT"),
+                    ("longitude", "FLOAT"),
+                    ("location_source", "VARCHAR(16)"),
+                ),
+                "duty_requirement": (
+                    ("location", "TEXT"),
+                    ("rank_mix", "JSON"),
+                    ("skill_overrides", "JSON"),
+                    ("holidays", "JSON"),
+                    ("cancelled", "BOOLEAN NOT NULL DEFAULT 0"),
+                ),
+                "roster": (
+                    ("parent_roster_id", "INTEGER"),
+                ),
+                "assignment": (
+                    ("acknowledged_at", "DATETIME"),
+                ),
+            }
+            for tbl_name, cols_to_add in table_upgrades.items():
+                existing_cols = await conn.run_sync(
+                    lambda sync, t=tbl_name: {c["name"] for c in inspect(sync).get_columns(t)}
+                )
+                for col_name, col_type in cols_to_add:
+                    if col_name not in existing_cols:
+                        await conn.exec_driver_sql(
+                            f"ALTER TABLE {tbl_name} ADD COLUMN {col_name} {col_type}"
+                        )
 
         async with SessionLocal() as session:
             user_count = (await session.execute(select(func.count(AppUser.id)))).scalar_one()

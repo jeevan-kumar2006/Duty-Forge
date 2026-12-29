@@ -397,16 +397,18 @@ async def seed_database(db: AsyncSession, *, reset: bool = False) -> Dict[str, A
             if p:
                 db.add(ContinuityPin(station_id=vb.id, post_code=post_code, personnel_id=p.id, role="ANCHOR", ord=idx))
 
-    # Station charge: Acting PSI-1
+    # Station charge: Acting PSI-1 (active across both board_date and current demo date)
     psi1 = people_by_station_ref.get("VBN:PSI:PSI-1")
     if psi1:
+        charge_start_d = min(board_date - timedelta(days=2), date.today() - timedelta(days=2))
+        charge_end_d = max(board_date + timedelta(days=14), date.today() + timedelta(days=14))
         db.add(
             StationCharge(
                 station_id=vb.id,
                 personnel_id=psi1.id,
                 acting=True,
-                during_start=datetime.combine(board_date - timedelta(days=2), time(0, 0), tzinfo=timezone.utc),
-                during_end=datetime.combine(board_date + timedelta(days=14), time(23, 59), tzinfo=timezone.utc),
+                during_start=datetime.combine(charge_start_d, time(0, 0), tzinfo=timezone.utc),
+                during_end=datetime.combine(charge_end_d, time(23, 59), tzinfo=timezone.utc),
                 note=p6_data["supervision"]["acting_note"],
             )
         )

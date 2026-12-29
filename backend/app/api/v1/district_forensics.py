@@ -1,7 +1,7 @@
 """District dashboard, shortages, equity, and Override Forensics Radar endpoints."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -21,6 +21,7 @@ from ...core.rbac import (
 )
 from ...models.dynamic import DriftFlag, Roster, RosterSlot, StatusPeriod, UnfilledSlot
 from ...models.static import DutyTemplate, Personnel, Station, StationSanction, Subdivision
+from ...services.availability import IST, compute_stations_availability, ist_day_bounds_utc
 from ...services.forensics import (
     compute_burden,
     compute_reason_clusters,
@@ -32,6 +33,7 @@ router = APIRouter(tags=["district_forensics"])
 
 @router.get("/dashboard/district")
 async def get_district_dashboard(
+    on_date: Optional[date] = Query(default=None, alias="date"),
     user: UserPrincipal = Depends(require_roles(Role.SP, Role.DYSP, Role.DCRB, Role.SYSADMIN)),
     db: AsyncSession = Depends(get_db),
 ):
@@ -43,6 +45,9 @@ async def get_district_dashboard(
         st_q = st_q.where(Station.id.in_(allowed))
     stations = (await db.execute(st_q)).all()
     st_ids = [st.id for st, _ in stations]
+    target_date = on_date or datetime.now(IST).date()
+    win_start, win_end = ist_day_bounds_utc(target_date)
+    avail_by_st = await compute_stations_availability(db, st_ids, win_start, win_end)
     can_map = user.role in ("SP", "DYSP")
     counts = dict((await db.execute(
         select(Incident.station_id, func.count()).where(
@@ -55,18 +60,13 @@ async def get_district_dashboard(
     sanc_rows = (
         await db.execute(select(StationSanction).where(StationSanction.station_id.in_(st_ids)))
     ).scalars().all() if st_ids else []
-    people = (
-        await db.execute(
-            select(Personnel).where(Personnel.station_id.in_(st_ids), Personnel.active.is_(True))
-        )
-    ).scalars().all() if st_ids else []
     unfilled_count_by_st: Dict[int, int] = {sid: 0 for sid in st_ids}
     for _us, _rs, r in (
         await db.execute(
             select(UnfilledSlot, RosterSlot, Roster)
             .join(RosterSlot, RosterSlot.id == UnfilledSlot.slot_id)
             .join(Roster, Roster.id == RosterSlot.roster_id)
-            .where(Roster.station_id.in_(st_ids))
+            .where(Roster.station_id.in_(st_ids), Roster.state != "SUPERSEDED")
         )
     ).all() if st_ids else []:
         unfilled_count_by_st[r.station_id] = unfilled_count_by_st.get(r.station_id, 0) + 1
@@ -75,26 +75,27 @@ async def get_district_dashboard(
     tot_sanc = 0
     tot_act = 0
     tot_vac = 0
+    tot_avail = 0
+    tot_dep = 0
     for st, subdivision_name in stations:
+        avail = avail_by_st[st.id]
         sanc_map = {r: 0 for r in REGULAR_RANKS}
         for sr in sanc_rows:
             if sr.station_id == st.id:
                 sanc_map[sr.rank] = int(sr.sanctioned)
-        act_map = {r: 0 for r in REGULAR_RANKS}
-        hg_n = 0
-        for p in people:
-            if p.station_id == st.id:
-                if p.is_auxiliary or p.rank == "HG":
-                    hg_n += 1
-                else:
-                    act_map[p.rank] = act_map.get(p.rank, 0) + 1
+        act_map = {r: avail.by_rank[r]["actual"] for r in REGULAR_RANKS}
+        hg_n = len(avail.auxiliary_ids)
         vac_map = {r: sanc_map[r] - act_map[r] for r in REGULAR_RANKS}
         s_sum = sum(sanc_map.values())
         a_sum = sum(act_map.values())
         v_sum = sum(vac_map.values())
+        av_sum = avail.available_total
+        dep_sum = avail.deployed_total
         tot_sanc += s_sum
         tot_act += a_sum
         tot_vac += v_sum
+        tot_avail += av_sum
+        tot_dep += dep_sum
         drifts_open = len(
             (
                 await db.execute(
@@ -114,13 +115,24 @@ async def get_district_dashboard(
                 "subdivision_name": subdivision_name,
                 "gini": gini[st.id],
                 "by_rank": {
-                    r: {"sanctioned": sanc_map[r], "actual": act_map[r], "vacant": vac_map[r]}
+                    r: {
+                        "sanctioned": sanc_map[r],
+                        "actual": act_map[r],
+                        "vacant": vac_map[r],
+                        "ood": avail.by_rank[r]["ood"],
+                        "available": avail.by_rank[r]["available"],
+                        "deployed": avail.by_rank[r]["deployed"],
+                    }
                     for r in REGULAR_RANKS
                 },
                 "sanctioned_total": s_sum,
                 "actual_total": a_sum,
                 "vacant_total": v_sum,
-                "available_total": a_sum,
+                "available_total": av_sum,
+                "deployed_total": dep_sum,
+                "on_leave_total": len(avail.leave_ids),
+                "training_total": len(avail.training_ids),
+                "resting_total": len(avail.rest_ids),
                 "auxiliary_hg": hg_n,
                 "unfilled_slots": unfilled_count_by_st.get(st.id, 0),
                 "open_drifts": drifts_open,
@@ -129,9 +141,16 @@ async def get_district_dashboard(
 
     shortage_ranking = sorted(grid, key=lambda x: (-x["vacant_total"], -x["unfilled_slots"], x["station_id"]))
     return {
+        "date": target_date.isoformat(),
         "ranks": list(REGULAR_RANKS),
         "stations": grid,
-        "totals": {"sanctioned": tot_sanc, "actual": tot_act, "vacant": tot_vac},
+        "totals": {
+            "sanctioned": tot_sanc,
+            "actual": tot_act,
+            "vacant": tot_vac,
+            "available": tot_avail,
+            "deployed": tot_dep,
+        },
         "shortage_ranking": shortage_ranking,
     }
 

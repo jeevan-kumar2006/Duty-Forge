@@ -38,6 +38,7 @@ const REPORT_DEFS: { code: ReportJob['code']; en: string; kn: string }[] = [
   { code: 'R6', en: 'Repeated Assignments', kn: 'ಪುನರಾವರ್ತಿತ ಕರ್ತವ್ಯಗಳು' },
   { code: 'R7', en: 'Shortages & Unfilled Slots', kn: 'ಕೊರತೆ ಮತ್ತು ಖಾಲಿ ಸ್ಲಾಟ್‌ಗಳು' },
   { code: 'R8', en: 'Manual Overrides & Reasons', kn: 'ಓವರ್‌ರೈಡ್ ಮತ್ತು ಕಾರಣಗಳು' },
+  { code: 'R9', en: 'Emergency Deployments & Incidents', kn: 'ತುರ್ತು ನಿಯೋಜನೆ ಮತ್ತು ಘಟನೆಗಳು' },
 ];
 
 export const DistrictWorkspace: React.FC = () => {
@@ -109,8 +110,21 @@ export const DistrictWorkspace: React.FC = () => {
   };
 
   const handleExport = async (code: ReportJob['code'], fmt: 'pdf' | 'csv') => {
-    const job = await api.exportReport(code, fmt, { station: reportStation });
-    setReportJobs((prev) => [job, ...prev]);
+    try {
+      const job = await api.exportReport(code, fmt, { station_id: reportStation });
+      setReportJobs((prev) => [job, ...prev]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export report.');
+    }
+  };
+
+  const handleDownload = async (job: ReportJob) => {
+    if (!job.download_url) return;
+    try {
+      await api.downloadReportFile(job.download_url, `${job.code}_${job.id}.${job.fmt}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to download report file.');
+    }
   };
 
   const totals = stations.reduce(
@@ -490,9 +504,9 @@ export const DistrictWorkspace: React.FC = () => {
                 onChange={(e) => setReportStation(e.target.value)}
                 className="rounded border border-slate-300 px-2.5 py-1 text-xs bg-white"
               >
-                <option value="ALL">All Stations</option>
+                <option value="ALL">All Authorized Stations</option>
                 {stations.map((s) => (
-                  <option key={s.station_id} value={s.code}>
+                  <option key={s.station_id} value={String(s.station_id)}>
                     {s.name_en}
                   </option>
                 ))}
@@ -526,10 +540,28 @@ export const DistrictWorkspace: React.FC = () => {
               <div className="divide-y divide-slate-100 text-xs">
                 {reportJobs.map((j) => (
                   <div key={j.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <Badge tone="success">{j.code} {j.fmt.toUpperCase()}</Badge>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={j.fallback_notice ? 'warning' : 'success'}>
+                        {j.code} {j.fmt.toUpperCase()}
+                      </Badge>
+                      {j.fallback_notice && (
+                        <span className="text-[11px] text-amber-800">{j.fallback_notice}</span>
+                      )}
+                      {j.sha256 && (
+                        <code className="text-[10px] text-slate-400 font-mono">
+                          SHA-256: {j.sha256.slice(0, 12)}…
+                        </code>
+                      )}
                     </div>
-                    <span className="text-[11px] text-slate-400">{j.generated_at.slice(0, 19).replace('T', ' ')}</span>
+                    <div className="flex items-center gap-3">
+                      <span className="text-[11px] text-slate-400">{j.generated_at.slice(0, 19).replace('T', ' ')}</span>
+                      {j.download_url && (
+                        <Button size="sm" variant="primary" onClick={() => handleDownload(j)}>
+                          <FileDown className="w-3.5 h-3.5" />
+                          Download
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

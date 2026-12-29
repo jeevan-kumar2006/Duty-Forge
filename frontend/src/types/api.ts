@@ -49,11 +49,18 @@ export interface AuthUser {
   name_en: string;
   name_kn?: string;
   station_id?: number | null;
+  station_ids?: number[];
   subdivision_id?: number | null;
+  subdivision_ids?: number[];
   district_id?: number | null;
+  district_ids?: number[];
   personnel_id?: string | null;
   acting_for?: string | null;
   acting_for_name?: string | null;
+  acting_station_ids?: number[];
+  acting_until?: string | null;
+  home_workspace?: string;
+  capabilities?: string[];
 }
 
 export interface TokenResponse {
@@ -271,6 +278,26 @@ export interface DutyTemplate {
   handover_chain?: string | null;
 }
 
+export interface DutyRequirement {
+  id: number;
+  station_id: number;
+  template_id: number;
+  template_code?: string | null;
+  template_name_en?: string | null;
+  template_name_kn?: string | null;
+  is_night?: boolean;
+  start_date: string;
+  end_date: string;
+  dow: number[];
+  headcount: number;
+  priority: number;
+  location?: string | null;
+  rank_mix?: Rank[] | null;
+  skill_overrides?: string[] | null;
+  holidays?: string[];
+  cancelled?: boolean;
+}
+
 export interface ContinuityPin {
   station_id: number;
   post_code: string;
@@ -304,6 +331,9 @@ export interface ExplainJson {
 export interface RosterAssignment {
   id: string;
   slot_id: string;
+  slot_key?: string;
+  slot_ix?: number;
+  member_role?: 'LEAD' | 'PARTNER' | 'SOLO' | string;
   tpl_code: string;
   tpl_name: string;
   category: Category;
@@ -546,10 +576,12 @@ export interface ForensicFlag {
 
 export interface ReportJob {
   id: string;
-  code: 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7' | 'R8';
+  code: 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7' | 'R8' | 'R9';
   title_en: string;
   title_kn: string;
-  fmt: 'pdf' | 'csv';
+  fmt: 'pdf' | 'csv' | 'html';
+  requested_fmt?: 'pdf' | 'csv' | 'html';
+  fallback_notice?: string | null;
   sha256: string;
   generated_at: string;
   generated_by: string;
@@ -609,5 +641,6 @@ export interface MyDutyItem {
   partner_label?: string | null;
   reminder_active?: boolean;
   changed?: boolean;
+  acknowledged_at?: string | null;
   strain_su: number;
 }

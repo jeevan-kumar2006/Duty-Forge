@@ -47,6 +47,7 @@ async def list_stations(
             return []
         q = q.where(Station.id.in_(allowed))
     stations = (await db.execute(q)).scalars().all()
+    defaults = default_rule_config_dict()
     return [
         {
             "id": s.id,
@@ -55,6 +56,7 @@ async def list_stations(
             "name_kn": s.name_kn,
             "subdivision_id": s.subdivision_id,
             "rule_config_version": s.rule_config_version,
+            "rule_config_json": {**defaults, **(s.rule_config_json or {})},
         }
         for s in stations
     ]

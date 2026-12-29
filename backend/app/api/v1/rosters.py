@@ -2,6 +2,7 @@
 from __future__ import annotations
 from ...services.dispatch import guard_roster
 
+import calendar
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
@@ -47,6 +48,7 @@ from ...schemas.roster import (
 )
 from ...services.committer import commit_proposal
 from ...services.forensics import embed_reason_local
+from ...services.ledger_service import complete_assignment_workload
 from ...services.snapshot_builder import build_station_snapshot
 
 router = APIRouter(tags=["rosters"])
@@ -87,21 +89,30 @@ async def list_rosters(
     ]
 
 
+def _compute_period_end(start_d: date, period: str) -> date:
+    if period == "DAILY":
+        return start_d
+    if period == "MONTHLY":
+        last_day = calendar.monthrange(start_d.year, start_d.month)[1]
+        if start_d.day == 1:
+            return date(start_d.year, start_d.month, last_day)
+        next_y = start_d.year + (1 if start_d.month == 12 else 0)
+        next_m = 1 if start_d.month == 12 else start_d.month + 1
+        next_last = calendar.monthrange(next_y, next_m)[1]
+        return date(next_y, next_m, min(start_d.day, next_last)) - timedelta(days=1)
+    return start_d + timedelta(days=6)
+
+
 @router.post("/rosters/generate", status_code=201)
 async def generate_roster(
     body: RosterGenerateRequest,
-    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP, Role.SYSADMIN)),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SW, Role.SP)),
     db: AsyncSession = Depends(get_db),
 ):
     assert_station_scope(user, body.station_id)
-    if body.end_date is not None:
-        end_d = body.end_date
-    elif body.period == "DAILY":
-        end_d = body.start_date
-    elif body.period == "MONTHLY":
-        end_d = body.start_date + timedelta(days=27)
-    else:
-        end_d = body.start_date + timedelta(days=6)
+    end_d = body.end_date if body.end_date is not None else _compute_period_end(body.start_date, body.period)
+    if end_d < body.start_date:
+        raise HTTPException(status_code=400, detail="end_date must be >= start_date")
 
     snap = await build_station_snapshot(
         db,
@@ -110,6 +121,15 @@ async def generate_roster(
         end_d,
         holidays=body.holidays,
     )
+    if not snap.slots:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "EMPTY_REQUIREMENTS",
+                "action": "ADD_REQUIREMENTS",
+                "message": f"No active duty requirements found for {body.start_date.isoformat()} to {end_d.isoformat()}. Add requirements before generating a roster.",
+            },
+        )
     proposal = engine_generate(snap)
     roster = await commit_proposal(
         db,
@@ -155,6 +175,47 @@ async def get_roster(
         await db.execute(select(UnfilledSlot).where(UnfilledSlot.slot_id.in_(slot_ids)))
     ).scalars().all() if slot_ids else []
     unfilled_map = {u.slot_id: u.root_cause for u in unfilled_rows}
+    open_drifts = len(
+        (
+            await db.execute(
+                select(DriftFlag.id).where(DriftFlag.station_id == roster.station_id, DriftFlag.resolved_by.is_(None))
+            )
+        ).scalars().all()
+    )
+    station_obj = await db.get(Station, roster.station_id)
+    versions = (
+        await db.execute(select(RosterVersion).where(RosterVersion.roster_id == roster_id).order_by(RosterVersion.version.desc()))
+    ).scalars().all()
+    approvals = (
+        await db.execute(select(Approval).where(Approval.roster_id == roster_id).order_by(Approval.at.desc()))
+    ).scalars().all()
+    history_items = [
+        {
+            "version": v.version,
+            "at": v.at.isoformat() if v.at else None,
+            "actor": v.actor or "system",
+            "acting_for": v.acting_for,
+            "action": (v.snapshot_json or {}).get("action", "GENERATE"),
+            "reason_code": (v.snapshot_json or {}).get("reason_code"),
+            "reason_text": v.note,
+            "summary": v.note or f"Roster version v{v.version}",
+        }
+        for v in versions
+    ]
+    for ap in approvals:
+        history_items.append(
+            {
+                "version": roster.version,
+                "at": ap.at.isoformat() if ap.at else None,
+                "actor": ap.actor or "system",
+                "acting_for": ap.acting_for,
+                "action": f"{ap.from_state} -> {ap.to_state}",
+                "reason_text": ap.note,
+                "summary": ap.note or f"Transitioned {ap.from_state} -> {ap.to_state}",
+            }
+        )
+    history_items.sort(key=lambda x: x.get("at") or "", reverse=True)
+
     assigns_by_slot: Dict[int, List[Dict[str, Any]]] = {}
     for a in assigns:
         p = p_map.get(a.personnel_id)
@@ -164,6 +225,8 @@ async def get_roster(
                 "slot_id": a.slot_id,
                 "personnel_id": a.personnel_id,
                 "label": p.label if p else a.personnel_id,
+                "name_en": p.name_en if p else a.personnel_id,
+                "name_kn": p.name_kn if p else None,
                 "belt_no": p.belt_no if p else "",
                 "rank": p.rank if p else "",
                 "gender": p.gender if p else "",
@@ -204,6 +267,7 @@ async def get_roster(
     return {
         "id": roster.id,
         "station_id": roster.station_id,
+        "station_name": station_obj.name_en if station_obj else None,
         "period": roster.period,
         "start_date": roster.start_date.isoformat(),
         "end_date": roster.end_date.isoformat(),
@@ -215,8 +279,10 @@ async def get_roster(
         "proposal_hash": roster.proposal_hash,
         "metrics": roster.metrics_json,
         "conservation": roster.conservation_json,
+        "open_drifts": open_drifts,
         "published_at": roster.published_at.isoformat() if roster.published_at else None,
         "slots": slot_items,
+        "history": history_items,
     }
 
 
@@ -225,13 +291,18 @@ async def override_assignment(
     roster_id: int,
     body: RosterOverrideRequest,
     if_match: Optional[str] = Header(default=None, alias="If-Match"),
-    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SYSADMIN)),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI)),
     db: AsyncSession = Depends(get_db),
 ):
     roster = await db.get(Roster, roster_id)
     if roster is None:
         raise HTTPException(status_code=404, detail="Roster not found")
     assert_station_scope(user, roster.station_id)
+    if roster.state in {"PUBLISHED", "SUPERSEDED"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot modify a {roster.state} roster in-place. Create a new revision via /revise first.",
+        )
     if if_match is not None:
         clean_ver = if_match.strip().strip('"').removeprefix("W/")
         if clean_ver.isdigit() and int(clean_ver) != roster.version:
@@ -329,6 +400,7 @@ async def override_assignment(
                     },
                 )
 
+    preserved_member_role = "SOLO"
     if body.removed_personnel:
         old_asns = (
             await db.execute(
@@ -340,6 +412,7 @@ async def override_assignment(
             )
         ).scalars().all()
         for oa in old_asns:
+            preserved_member_role = oa.member_role or "SOLO"
             oa.voided = True
         if tpl:
             burden_removed = Decimal(str(round(float(tpl.strain_su) * (1.25 if tpl.is_night else 1.0), 2)))
@@ -349,7 +422,7 @@ async def override_assignment(
         new_assign = Assignment(
             slot_id=slot.id,
             personnel_id=body.added_personnel,
-            member_role="SOLO",
+            member_role=preserved_member_role,
             during_start=slot.during_start,
             during_end=slot.during_end,
             dual_charge=body.dual_charge,
@@ -467,12 +540,58 @@ async def get_slot_candidates(
     proposal = engine_generate(snap)
     cands = engine_replacements(snap, proposal, slot.slot_key)
     p_map = {p.id: p for p in (await db.execute(select(Personnel).where(Personnel.station_id == roster.station_id))).scalars().all()}
+    off_map = {o.id: o for o in snap.officers}
+
+    # Check actual DB assignments overlapping this slot (in any non-voided slot other than this slot)
+    busy_pids = set(
+        (
+            await db.execute(
+                select(Assignment.personnel_id).where(
+                    Assignment.voided.is_(False),
+                    Assignment.slot_id != slot.id,
+                    Assignment.during_start < slot.during_end,
+                    Assignment.during_end > slot.during_start,
+                )
+            )
+        ).scalars().all()
+    )
+
+    enriched = []
     for c in cands:
-        oid = c.get("officer_id") or c.get("id")
-        if oid in p_map:
-            c["label"] = p_map[oid].label
-            c["name_en"] = p_map[oid].name_en
-    return {"slot_id": slot_id, "slot_key": slot.slot_key, "candidates": cands}
+        oid = c.get("officer_id") or c.get("personnel_id") or c.get("id")
+        p = p_map.get(oid)
+        off = off_map.get(oid)
+        hard_v = list(c.get("hard_violations") or [])
+        if oid in busy_pids:
+            hard_v.append("G8: already assigned to an overlapping duty")
+        soft_v = list(c.get("soft_violations") or [])
+        is_elig = bool(c.get("eligible", True)) and len(hard_v) == 0
+        enriched.append(
+            {
+                **c,
+                "officer_id": oid,
+                "personnel_id": oid,
+                "label": p.label if p else c.get("label", oid),
+                "name_en": p.name_en if p else c.get("name_en", ""),
+                "name_kn": p.name_kn if p else None,
+                "rank": p.rank if p else c.get("rank", "PC"),
+                "su_28d": float(off.history.su_28d) if off else float(c.get("su_28d", 0.0)),
+                "nights_28d": int(off.history.nights_28d) if off else int(c.get("nights_28d", 0)),
+                "eligible": is_elig,
+                "hard_gate_failed": c.get("hard_gate_failed") or (hard_v[0] if hard_v else None),
+                "soft_rule_warning": c.get("soft_rule_warning") or (soft_v[0] if soft_v else None),
+            }
+        )
+    # Sort eligible candidates first, then by descending score
+    enriched.sort(key=lambda x: (not x["eligible"], -float(x.get("score") or 0.0)))
+    return {"slot_id": slot_id, "slot_key": slot.slot_key, "candidates": enriched}
+
+
+ALLOWED_ROSTER_TRANSITIONS: Dict[str, set[str]] = {
+    "DRAFT": {"PROPOSED"},
+    "PROPOSED": {"APPROVED"},
+    "APPROVED": {"PUBLISHED"},
+}
 
 
 async def _transition_roster(
@@ -481,11 +600,27 @@ async def _transition_roster(
     target_state: str,
     user: UserPrincipal,
     note: Optional[str] = None,
+    if_match: Optional[str] = None,
 ) -> Dict[str, Any]:
     roster = await db.get(Roster, roster_id)
     if roster is None:
         raise HTTPException(status_code=404, detail="Roster not found")
     assert_station_scope(user, roster.station_id)
+
+    if if_match is not None:
+        clean_ver = if_match.strip().strip('"').removeprefix("W/")
+        if clean_ver.isdigit() and int(clean_ver) != roster.version:
+            raise HTTPException(
+                status_code=412,
+                detail=f"Version conflict: expected If-Match={roster.version}, got {clean_ver}",
+            )
+
+    allowed_targets = ALLOWED_ROSTER_TRANSITIONS.get(roster.state, set())
+    if target_state not in allowed_targets:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Invalid transition {roster.state} -> {target_state}. Allowed from {roster.state}: {sorted(allowed_targets)}",
+        )
 
     # Publish guard (mirrors PG trg_guard_roster_publish)
     if target_state == "PUBLISHED":
@@ -508,10 +643,39 @@ async def _transition_roster(
             )
 
     prev_state = roster.state
-    roster.state = target_state
     now = datetime.now(timezone.utc)
+    superseded_ids: List[int] = []
     if target_state == "PUBLISHED":
+        # Supersede any prior PUBLISHED roster covering the same station and overlapping window
+        prior_published = (
+            await db.execute(
+                select(Roster).where(
+                    Roster.station_id == roster.station_id,
+                    Roster.id != roster.id,
+                    Roster.state == "PUBLISHED",
+                    Roster.start_date <= roster.end_date,
+                    Roster.end_date >= roster.start_date,
+                )
+            )
+        ).scalars().all()
+        for prev_r in prior_published:
+            prev_r.state = "SUPERSEDED"
+            superseded_ids.append(prev_r.id)
+            db.add(
+                Approval(
+                    roster_id=prev_r.id,
+                    from_state="PUBLISHED",
+                    to_state="SUPERSEDED",
+                    actor=user.user_id,
+                    acting_for=user.acting_for,
+                    at=now,
+                    note=f"Superseded by roster #{roster.id} v{roster.version}",
+                )
+            )
         roster.published_at = now
+
+    roster.state = target_state
+    roster.version = int(roster.version) + 1
     db.add(
         Approval(
             roster_id=roster.id,
@@ -533,7 +697,7 @@ async def _transition_roster(
         acting_for=user.acting_for,
         station_id=roster.station_id,
         before={"state": prev_state},
-        after={"state": target_state, "version": roster.version},
+        after={"state": target_state, "version": roster.version, "superseded_ids": superseded_ids},
         reason=note,
         ip=user.ip,
     )
@@ -552,37 +716,154 @@ async def _transition_roster(
             station_id=roster.station_id,
             db=db,
         )
-    return {"ok": True, "roster_id": roster.id, "from_state": prev_state, "state": target_state, "version": roster.version}
+    return {
+        "ok": True,
+        "roster_id": roster.id,
+        "from_state": prev_state,
+        "state": target_state,
+        "version": roster.version,
+        "superseded_ids": superseded_ids,
+    }
+
+
+@router.post("/rosters/{roster_id}/revise", status_code=201)
+async def revise_published_roster(
+    roster_id: int,
+    body: RosterTransitionRequest = RosterTransitionRequest(),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Clone a PUBLISHED roster into a new editable PROPOSED revision while keeping prior published history intact."""
+    orig = await db.get(Roster, roster_id)
+    if orig is None:
+        raise HTTPException(status_code=404, detail="Roster not found")
+    assert_station_scope(user, orig.station_id)
+    if orig.state != "PUBLISHED":
+        raise HTTPException(status_code=409, detail="Only PUBLISHED rosters need /revise")
+
+    now = datetime.now(timezone.utc)
+    rev = Roster(
+        station_id=orig.station_id,
+        period=orig.period,
+        start_date=orig.start_date,
+        end_date=orig.end_date,
+        state="PROPOSED",
+        version=int(orig.version) + 1,
+        parent_roster_id=orig.id,
+        engine_version=orig.engine_version,
+        rule_config_version=orig.rule_config_version,
+        snapshot_hash=orig.snapshot_hash,
+        proposal_hash=orig.proposal_hash,
+        metrics_json=dict(orig.metrics_json or {}),
+        conservation_json=dict(orig.conservation_json or {}),
+        created_by=user.user_id,
+        created_at=now,
+    )
+    db.add(rev)
+    await db.flush()
+
+    orig_slots = (await db.execute(select(RosterSlot).where(RosterSlot.roster_id == orig.id))).scalars().all()
+    slot_map: Dict[int, RosterSlot] = {}
+    for s in orig_slots:
+        ns = RosterSlot(
+            roster_id=rev.id,
+            template_id=s.template_id,
+            slot_key=s.slot_key,
+            slot_ix=s.slot_ix,
+            during_start=s.during_start,
+            during_end=s.during_end,
+            required=dict(s.required or {}) if s.required else None,
+        )
+        db.add(ns)
+        await db.flush()
+        slot_map[s.id] = ns
+
+    if slot_map:
+        orig_asns = (
+            await db.execute(
+                select(Assignment).where(Assignment.slot_id.in_(slot_map.keys()), Assignment.voided.is_(False))
+            )
+        ).scalars().all()
+        for a in orig_asns:
+            db.add(
+                Assignment(
+                    slot_id=slot_map[a.slot_id].id,
+                    personnel_id=a.personnel_id,
+                    member_role=a.member_role,
+                    during_start=a.during_start,
+                    during_end=a.during_end,
+                    dual_charge=a.dual_charge,
+                    dual_charge_reason=a.dual_charge_reason,
+                    source=a.source,
+                    voided=False,
+                    explain=dict(a.explain or {}),
+                )
+            )
+        orig_unf = (
+            await db.execute(select(UnfilledSlot).where(UnfilledSlot.slot_id.in_(slot_map.keys())))
+        ).scalars().all()
+        for u in orig_unf:
+            db.add(UnfilledSlot(slot_id=slot_map[u.slot_id].id, root_cause=dict(u.root_cause or {})))
+
+    db.add(
+        RosterVersion(
+            roster_id=rev.id,
+            version=rev.version,
+            snapshot_json={"action": "REVISE", "parent_roster_id": orig.id},
+            actor=user.user_id,
+            acting_for=user.acting_for,
+            note=body.note or f"Revision forked from published roster #{orig.id}",
+            at=now,
+        )
+    )
+    await append_audit(
+        db,
+        action="ROSTER_REVISE",
+        entity="roster",
+        entity_id=str(rev.id),
+        actor=user.user_id,
+        actor_role=user.role,
+        acting_for=user.acting_for,
+        station_id=rev.station_id,
+        after={"parent_roster_id": orig.id, "version": rev.version},
+        reason=body.note,
+        ip=user.ip,
+    )
+    await db.commit()
+    return await get_roster(rev.id, user=user, db=db)
 
 
 @router.post("/rosters/{roster_id}/submit")
 async def submit_roster(
     roster_id: int,
     body: RosterTransitionRequest = RosterTransitionRequest(),
-    user: UserPrincipal = Depends(require_roles(Role.SW, Role.SHO, Role.ACTING_PSI, Role.SYSADMIN)),
+    if_match: Optional[str] = Header(default=None, alias="If-Match"),
+    user: UserPrincipal = Depends(require_roles(Role.SW, Role.SHO, Role.ACTING_PSI)),
     db: AsyncSession = Depends(get_db),
 ):
-    return await _transition_roster(db, roster_id, "PROPOSED", user, body.note)
+    return await _transition_roster(db, roster_id, "PROPOSED", user, body.note, if_match=if_match)
 
 
 @router.post("/rosters/{roster_id}/approve")
 async def approve_roster(
     roster_id: int,
     body: RosterTransitionRequest = RosterTransitionRequest(),
-    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP, Role.SYSADMIN)),
+    if_match: Optional[str] = Header(default=None, alias="If-Match"),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP)),
     db: AsyncSession = Depends(get_db),
 ):
-    return await _transition_roster(db, roster_id, "APPROVED", user, body.note)
+    return await _transition_roster(db, roster_id, "APPROVED", user, body.note, if_match=if_match)
 
 
 @router.post("/rosters/{roster_id}/publish")
 async def publish_roster(
     roster_id: int,
     body: RosterTransitionRequest = RosterTransitionRequest(),
-    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP, Role.SYSADMIN)),
+    if_match: Optional[str] = Header(default=None, alias="If-Match"),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP)),
     db: AsyncSession = Depends(get_db),
 ):
-    return await _transition_roster(db, roster_id, "PUBLISHED", user, body.note)
+    return await _transition_roster(db, roster_id, "PUBLISHED", user, body.note, if_match=if_match)
 
 
 @router.get("/rosters/{roster_id}/history")
@@ -626,6 +907,39 @@ async def get_roster_history(
             for a in approvals
         ],
     }
+
+
+@router.post("/rosters/{roster_id}/assignments/{assignment_id}/complete")
+async def complete_roster_assignment(
+    roster_id: int,
+    assignment_id: int,
+    user: UserPrincipal = Depends(require_roles(Role.SW, Role.SHO, Role.ACTING_PSI, Role.SP)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Idempotently record completed duty workload into StrainLedger (safe to retry)."""
+    roster = await db.get(Roster, roster_id)
+    if roster is None:
+        raise HTTPException(status_code=404, detail="Roster not found")
+    assert_station_scope(user, roster.station_id)
+    try:
+        res = await complete_assignment_workload(db, assignment_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if res["recorded"]:
+        await append_audit(
+            db,
+            action="WORKLOAD_COMPLETE",
+            entity="assignment",
+            entity_id=str(assignment_id),
+            actor=user.user_id,
+            actor_role=user.role,
+            acting_for=user.acting_for,
+            station_id=roster.station_id,
+            after=res,
+            ip=user.ip,
+        )
+    await db.commit()
+    return {"ok": True, **res}
 
 
 @router.get("/rosters/{roster_id}/explain/{assignment_id}")

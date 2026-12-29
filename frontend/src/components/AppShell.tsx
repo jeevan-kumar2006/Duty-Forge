@@ -36,6 +36,45 @@ const WORKSPACE_ITEMS: { key: WorkspaceKey; icon: React.ReactNode; labelKey: str
   { key: 'me', icon: <UserCheck className="w-4 h-4" />, labelKey: 'nav.me' },
 ];
 
+const ROLE_FIRST_ACTION: Record<string, { en: string; kn: string }> = {
+  SP: {
+    en: 'District Command — Review station staffing gaps, open incidents, and deployment reports.',
+    kn: 'ಜಿಲ್ಲಾ ಕಮಾಂಡ್ — ಠಾಣಾ ಸಿಬ್ಬಂದಿ ಕೊರತೆ, ತುರ್ತು ಘಟನೆಗಳು ಮತ್ತು ವರದಿಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.',
+  },
+  DYSP: {
+    en: 'Subdivision Operations — Compare assigned stations and resolve subdivision shortages.',
+    kn: 'ಉಪ-ವಿಭಾಗ ಕಾರ್ಯಾಚರಣೆ — ನಿಗದಿತ ಠಾಣೆಗಳನ್ನು ಹೋಲಿಸಿ ಮತ್ತು ಕೊರತೆಗಳನ್ನು ಪರಿಹರಿಸಿ.',
+  },
+  SHO: {
+    en: 'Station Command — Manage requirements, review proposals, decide leave, and publish duties.',
+    kn: 'ಠಾಣಾ ಕಮಾಂಡ್ — ಅವಶ್ಯಕತೆಗಳು, ಕರ್ತವ್ಯ ಪಟ್ಟಿ, ರಜೆ ಅನುಮೋದನೆ ಮತ್ತು ಪ್ರಕಟಣೆ ನಿರ್ವಹಿಸಿ.',
+  },
+  ACTING_PSI: {
+    en: 'Delegated Command — Acting station authority active; all decisions are recorded under your grant.',
+    kn: 'ಪ್ರಭಾರಿ ಕಮಾಂಡ್ — ಪ್ರಭಾರಿ ಅಧಿಕಾರ ಸಕ್ರಿಯವಾಗಿದೆ; ಎಲ್ಲಾ ನಿರ್ಧಾರಗಳು ಆಡಿಟ್‌ನಲ್ಲಿ ದಾಖಲಾಗುತ್ತವೆ.',
+  },
+  SW: {
+    en: 'Station Administration — Record morning roll-call, maintain personnel, and prepare draft rosters.',
+    kn: 'ಠಾಣಾ ಆಡಳಿತ — ಬೆಳಗಿನ ಹಾಜರಾತಿ ದಾಖಲಿಸಿ, ಸಿಬ್ಬಂದಿ ವಿವರ ಮತ್ತು ಕರಡು ಪಟ್ಟಿ ಸಿದ್ಧಪಡಿಸಿ.',
+  },
+  ASW: {
+    en: 'Assigned Tasks — Enter authorized attendance and assist with station records.',
+    kn: 'ನಿಗದಿತ ಕಾರ್ಯಗಳು — ಅಧಿಕೃತ ಹಾಜರಾತಿ ದಾಖಲಿಸಿ ಮತ್ತು ಠಾಣಾ ದಾಖಲೆಗಳಲ್ಲಿ ಸಹಾಯ ಮಾಡಿ.',
+  },
+  PERSONNEL: {
+    en: 'My Duty — Check your next published shift, reporting location, leave balance, and acknowledgements.',
+    kn: 'ನನ್ನ ಕರ್ತವ್ಯ — ಮುಂದಿನ ಪ್ರಕಟಿತ ಪಾಳಿ, ಸ್ಥಳ, ರಜೆ ಶಿಲ್ಕು ಮತ್ತು ದೃಢೀಕರಣ ಪರಿಶೀಲಿಸಿ.',
+  },
+  DCRB: {
+    en: 'Analytics & Oversight — Review trends, repeat assignments, shortages, overrides, and audit exports (read-only).',
+    kn: 'ವಿಶ್ಲೇಷಣೆ ಮತ್ತು ಮೇಲ್ವಿಚಾರಣೆ — ಕೊರತೆ, ಪುನರಾವರ್ತಿತ ಕರ್ತವ್ಯ, ಓವರ್‌ರೈಡ್ ಮತ್ತು ಆಡಿಟ್ ವರದಿಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.',
+  },
+  SYSADMIN: {
+    en: 'System Administration — Manage accounts, grants, rules configuration, and audit integrity.',
+    kn: 'ಸಿಸ್ಟಮ್ ಆಡಳಿತ — ಖಾತೆಗಳು, ಅನುಮತಿಗಳು, ನಿಯಮಗಳು ಮತ್ತು ಆಡಿಟ್ ಸಮಗ್ರತೆಯನ್ನು ನಿರ್ವಹಿಸಿ.',
+  },
+};
+
 export const AppShell: React.FC<AppShellProps> = ({
   activeWorkspace,
   onSelectWorkspace,
@@ -52,7 +91,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [notifOpen, setNotifOpen] = useState(false);
 
   const unread = notifications.filter((n) => !n.read).length;
-  const allowedWorkspaces = user ? allowedWorkspacesForRole(user.role) : [];
+  const allowedWorkspaces = user ? allowedWorkspacesForRole(user.role, user) : [];
   const visibleWorkspaceItems = WORKSPACE_ITEMS.filter((item) =>
     allowedWorkspaces.includes(item.key),
   );
@@ -118,15 +157,24 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="text-[10px] text-brass-300 mt-0.5">
               {user ? t(`roles.${user.role}`) : ''}
             </div>
-            {user?.acting_for_name && (
-              <div className="text-[10px] text-amber-300 mt-1">
-                Acting for: {user.acting_for_name}
+            {(user?.acting_for_name || user?.acting_for) && (
+              <div className="text-[10px] text-amber-300 mt-1 space-y-0.5">
+                <div>Acting for: {user.acting_for_name ?? user.acting_for}</div>
+                {user.acting_until && (
+                  <div className="text-[9px] text-amber-200/90 tabular-nums">
+                    Expires: {new Date(user.acting_until).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
+                  </div>
+                )}
               </div>
             )}
           </div>
           <button
-            onClick={logout}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs text-navy-200 hover:bg-navy-900 hover:text-white border border-navy-800"
+            type="button"
+            onClick={() => {
+              setSidebarOpen(false);
+              void logout();
+            }}
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs text-navy-200 hover:bg-navy-900 hover:text-white border border-navy-800 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             {t('app.logout')}
@@ -231,6 +279,20 @@ export const AppShell: React.FC<AppShellProps> = ({
               <strong>{t('app.offlineDemo')}:</strong> {t('app.offlineHint')}
             </span>
             <Badge tone="warning">{t('app.syntheticBadge')}</Badge>
+          </div>
+        )}
+
+        {/* Role First-Action Context Bar */}
+        {user && ROLE_FIRST_ACTION[user.role] && (
+          <div className="no-print bg-slate-100/80 border-b border-slate-200 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700">
+            <span className="font-medium">
+              {lang === 'kn' ? ROLE_FIRST_ACTION[user.role].kn : ROLE_FIRST_ACTION[user.role].en}
+            </span>
+            {user.role === 'ACTING_PSI' && user.acting_until && (
+              <Badge tone="warning">
+                Grant expires {new Date(user.acting_until).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
+              </Badge>
+            )}
           </div>
         )}
 

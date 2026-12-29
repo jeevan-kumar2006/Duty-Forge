@@ -149,6 +149,20 @@ export const DEMO_USERS: { username: string; user: AuthUser }[] = [
     },
   },
   {
+    username: 'asw',
+    user: {
+      id: 'u-asw-1',
+      username: 'asw',
+      role: 'ASW',
+      name_en: 'Assistant Station Writer (ASW) — PC-1266',
+      name_kn: 'ಸಹಾಯಕ ಠಾಣಾ ಬರಹಗಾರರು (ASW) — PC-1266',
+      station_id: 1,
+      subdivision_id: 1,
+      district_id: 1,
+      personnel_id: 'p-pc-1266',
+    },
+  },
+  {
     username: 'pc1074',
     user: {
       id: 'u-pc-1074',
@@ -158,6 +172,17 @@ export const DEMO_USERS: { username: string; user: AuthUser }[] = [
       name_kn: 'PC-1074 (ಸಿಬ್ಬಂದಿ)',
       station_id: 1,
       personnel_id: 'p-1074',
+      district_id: 1,
+    },
+  },
+  {
+    username: 'sysadmin',
+    user: {
+      id: 'u-sysadmin-1',
+      username: 'sysadmin',
+      role: 'SYSADMIN',
+      name_en: 'System Administrator',
+      name_kn: 'ಸಿಸ್ಟಮ್ ಆಡಳಿತಾಧಿಕಾರಿ',
       district_id: 1,
     },
   },

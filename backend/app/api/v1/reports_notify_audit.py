@@ -5,18 +5,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Set
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.audit import append_audit, verify_audit_chain
-from ...core.db import get_db
+from ...core.db import SessionLocal, get_db
 from ...core.rbac import (
     Role,
     UserPrincipal,
+    _load_principal,
     allowed_station_ids,
     assert_station_scope,
+    bearer_scheme,
     get_current_user,
     require_roles,
 )
@@ -34,18 +37,67 @@ async def list_report_catalog():
     return [{"code": k, "title_en": v[0], "title_kn": v[1]} for k, v in REPORT_CATALOG.items()]
 
 
+def _assert_report_job_scope(user: UserPrincipal, job: ReportJob) -> None:
+    params = job.params or {}
+    job_station_id = params.get("station_id")
+    job_allowed = params.get("allowed_stations")
+    user_allowed = allowed_station_ids(user)
+    if user_allowed is None:
+        return  # District-wide roles (SP/DCRB/SYSADMIN)
+    if job_station_id is not None:
+        assert_station_scope(user, int(job_station_id))
+        return
+    if isinstance(job_allowed, list) and job_allowed:
+        if not set(int(x) for x in job_allowed).issubset(user_allowed):
+            raise HTTPException(status_code=403, detail="Report job contains stations outside your authorized scope")
+        return
+    # District-wide job (station_id=None, allowed_stations=None) cannot be downloaded by a station/subdivision-scoped user
+    raise HTTPException(status_code=403, detail="Access denied: district-wide report is outside your authorized scope")
+
+
 @router.post("/reports/{code}")
 async def create_report(
     code: str,
     fmt: str = Query(default="csv"),
     station_id: Optional[int] = Query(default=None),
+    period_key: Optional[str] = Query(default=None),
     user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP, Role.DYSP, Role.DCRB, Role.SYSADMIN)),
     db: AsyncSession = Depends(get_db),
 ):
+    allowed = allowed_station_ids(user)
     if station_id is not None:
         assert_station_scope(user, station_id)
+
+    # Idempotent period summary scheduling: return existing job if period_key already generated
+    if period_key:
+        existing_jobs = (
+            await db.execute(select(ReportJob).where(ReportJob.code == code.upper()).order_by(ReportJob.id.desc()).limit(50))
+        ).scalars().all()
+        for ej in existing_jobs:
+            ep = ej.params or {}
+            if ep.get("period_key") == period_key and ep.get("station_id") == station_id:
+                return {
+                    "job_id": ej.id,
+                    "code": ej.code,
+                    "fmt": ej.fmt,
+                    "requested_fmt": ep.get("requested_fmt", ej.fmt),
+                    "fallback_notice": ep.get("fallback_notice"),
+                    "status": ej.status,
+                    "sha256": ej.sha256_hex,
+                    "deduplicated": True,
+                    "download_url": f"/api/v1/reports/jobs/{ej.id}/download",
+                }
+
     try:
-        job = await generate_report(db, code=code, fmt=fmt, by_user=user.username, station_id=station_id)
+        job = await generate_report(
+            db,
+            code=code,
+            fmt=fmt,
+            by_user=user.username,
+            station_id=station_id,
+            allowed_stations=sorted(allowed) if allowed is not None else None,
+            period_key=period_key,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     await append_audit(
@@ -60,10 +112,13 @@ async def create_report(
         ip=user.ip,
     )
     await db.commit()
+    jp = job.params or {}
     return {
         "job_id": job.id,
         "code": job.code,
         "fmt": job.fmt,
+        "requested_fmt": jp.get("requested_fmt", fmt),
+        "fallback_notice": jp.get("fallback_notice"),
         "status": job.status,
         "sha256": job.sha256_hex,
         "download_url": f"/api/v1/reports/jobs/{job.id}/download",
@@ -79,6 +134,7 @@ async def get_report_job(
     job = await db.get(ReportJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Report job not found")
+    _assert_report_job_scope(user, job)
     return {
         "job_id": job.id,
         "code": job.code,
@@ -101,6 +157,7 @@ async def download_report_job(
     job = await db.get(ReportJob, job_id)
     if job is None or not job.file_path:
         raise HTTPException(status_code=404, detail="Report file not found")
+    _assert_report_job_scope(user, job)
     fp = Path(job.file_path)
     if not fp.exists():
         raise HTTPException(status_code=404, detail="Report file missing on disk")
@@ -245,9 +302,16 @@ async def verify_audit(
 
 @router.get("/stream")
 async def stream_events(
+    request: Request,
     topics: Optional[str] = Query(default=None),
-    user: UserPrincipal = Depends(get_current_user),
+    since_id: Optional[int] = Query(default=None),
+    last_event_id: Optional[str] = Header(default=None, alias="Last-Event-ID"),
+    creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 ):
+    # Authenticate inside a short-lived DB session so StreamingResponse never holds a DB connection open
+    async with SessionLocal() as db:
+        user = await _load_principal(request=request, creds=creds, db=db)
+
     topic_set: Optional[Set[str]] = None
     if topics:
         parsed = {t.strip() for t in topics.split(",") if t.strip()}
@@ -255,8 +319,11 @@ async def stream_events(
     if user.role not in ("SP", "DYSP", "SHO"):
         topic_set = (VALID_TOPICS if topic_set is None else topic_set) - {"incident.changed"}
     station_set = allowed_station_ids(user)
+    replay_cursor = since_id
+    if replay_cursor is None and last_event_id and last_event_id.isdigit():
+        replay_cursor = int(last_event_id)
     return StreamingResponse(
-        sse_hub.stream(topics=topic_set, station_ids=station_set),
+        sse_hub.stream(topics=topic_set, station_ids=station_set, since_id=replay_cursor),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

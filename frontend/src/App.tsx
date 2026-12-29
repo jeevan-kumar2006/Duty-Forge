@@ -21,27 +21,35 @@ import { BalabalaBoard } from './board/BalabalaBoard';
 const AuthenticatedApp: React.FC = () => {
   const { user } = useAuth();
   const [workspace, setWorkspace] = useState<WorkspaceKey>(() =>
-    user ? defaultWorkspaceForRole(user.role) : 'me',
+    user ? defaultWorkspaceForRole(user.role, user) : 'me',
   );
   const [stations, setStations] = useState<Station[]>([]);
   const [stationId, setStationId] = useState<number>(user?.station_id ?? 1);
-  const [boardDate, setBoardDate] = useState('2026-07-28');
+  const [boardDate, setBoardDate] = useState(() =>
+    new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+  );
   const [sharedBoard, setSharedBoard] = useState<StationBoard | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
   useEffect(() => {
     if (user) {
-      const allowed = allowedWorkspacesForRole(user.role);
-      setWorkspace((prev) => (allowed.includes(prev) ? prev : defaultWorkspaceForRole(user.role)));
+      const allowed = allowedWorkspacesForRole(user.role, user);
+      setWorkspace((prev) => (allowed.includes(prev) ? prev : defaultWorkspaceForRole(user.role, user)));
       if (user.station_id) setStationId(user.station_id);
     }
   }, [user]);
 
   const loadMeta = useCallback(async () => {
-    const [st, nt] = await Promise.all([api.getStations(), api.getNotifications()]);
+    const [st, nt] = await Promise.all([
+      api.getStations().catch(() => []),
+      api.getNotifications().catch(() => []),
+    ]);
     setStations(st);
     setNotifications(nt);
-  }, []);
+    if (st.length > 0 && !st.some((s) => s.id === stationId)) {
+      setStationId(st[0].id);
+    }
+  }, [stationId]);
 
   useEffect(() => {
     if (user) loadMeta();
@@ -76,8 +84,8 @@ const AuthenticatedApp: React.FC = () => {
 
   if (!user) return <LoginPage />;
 
-  const allowed = allowedWorkspacesForRole(user.role);
-  const activeWorkspace = allowed.includes(workspace) ? workspace : defaultWorkspaceForRole(user.role);
+  const allowed = allowedWorkspacesForRole(user.role, user);
+  const activeWorkspace = allowed.includes(workspace) ? workspace : defaultWorkspaceForRole(user.role, user);
 
   return (
     <AppShell

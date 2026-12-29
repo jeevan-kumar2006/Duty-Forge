@@ -347,10 +347,34 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                   <td className="px-2 py-0.5 font-bold border-r border-slate-400 w-28 whitespace-nowrap">
                     DAY (HG/WHG)
                   </td>
-                  <td className="px-2 py-0.5 tabular-nums">{hgText}</td>
+                  <td className="px-2 py-0.5 tabular-nums break-words">{hgText}</td>
                 </tr>
               </tbody>
             </table>
+          </div>
+        </div>
+
+        {/* Section 5: Shortages & Approval Footer (A4 Print Register) */}
+        <div className="border-t border-slate-900 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-900 text-[10px] p6-two-col">
+          <div className="px-2.5 py-1.5">
+            <span className="font-bold">ಕೊರತೆ / Shortages &amp; Drift: </span>
+            {board.drifts.length > 0 ? (
+              <span className="font-semibold text-rose-800">
+                {board.drifts.length} open drift(s) ({board.drifts.map((d) => d.code).join(', ')})
+              </span>
+            ) : (
+              <span>
+                Vacant: {totals.vacant} • Conservation Δ = {board.conservation.delta} (Verified)
+              </span>
+            )}
+          </div>
+          <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+            <span>
+              <strong>Prepared by:</strong> SW / ASW
+            </span>
+            <span>
+              <strong>Approved by:</strong> {board.supervision.acting ? 'Acting PSI / ' : ''}PI / SHO ({board.station_code})
+            </span>
           </div>
         </div>
       </div>
