@@ -91,16 +91,20 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
   };
 
   const loadAll = useCallback(async () => {
-    const [r, lv, tpl, pn] = await Promise.all([
-      api.getRoster('ros-2026-w31'),
-      api.getLeaves(),
-      api.getTemplates(stationId),
-      api.getPins(stationId),
-    ]);
-    setRoster(r);
-    setLeaves(lv);
-    setTemplates(tpl);
-    setPins(pn);
+    try {
+      const [r, lv, tpl, pn] = await Promise.all([
+        api.getLatestRoster(stationId).catch(() => null),
+        api.getLeaves().catch(() => []),
+        api.getTemplates(stationId).catch(() => []),
+        api.getPins(stationId).catch(() => []),
+      ]);
+      setRoster(r);
+      setLeaves(lv);
+      setTemplates(tpl);
+      setPins(pn);
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Failed to load command data');
+    }
   }, [stationId]);
 
   useEffect(() => {
@@ -112,12 +116,12 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
   }, [currentStation]);
 
   useEffect(() => {
-    if (dominoAutoOpen) {
+    if (dominoAutoOpen && roster) {
       setTab('domino');
-      api.planDomino('ros-2026-w31', 'p-pc-1133').then(setDominoPlan);
+      api.planDomino(roster.id, 'p-pc-1133').then(setDominoPlan).catch(() => {});
       onDominoHandled?.();
     }
-  }, [dominoAutoOpen, onDominoHandled]);
+  }, [dominoAutoOpen, onDominoHandled, roster]);
 
   const handleGenerate = async () => {
     setGenerating(true);
@@ -341,6 +345,24 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
           </Button>
         </div>
       </div>
+
+      {/* Empty Roster State */}
+      {!roster && (tab === 'overview' || tab === 'roster' || tab === 'unfilled' || tab === 'approvals') && (
+        <Card
+          title="No Roster Generated Yet"
+          subtitle="Generate a deterministic weekly roster for this station using the pure rule engine (passes 0–4, gates G1–G14)."
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 py-2 text-xs text-slate-600">
+            <span>
+              Click <strong>{t('command.generateRoster')}</strong> to create the initial weekly proposal with explainability JSON and runner-up counterfactuals.
+            </span>
+            <Button variant="primary" size="sm" onClick={handleGenerate} disabled={generating}>
+              <Play className="w-3.5 h-3.5" />
+              {generating ? t('command.generating') : t('command.generateRoster')}
+            </Button>
+          </div>
+        </Card>
+      )}
 
       {/* Overview */}
       {tab === 'overview' && roster && (

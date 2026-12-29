@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { refreshAccessToken } from '../api/client';
 
 export type SSEStatus = 'connected' | 'reconnecting' | 'offline';
 
@@ -34,8 +35,8 @@ export function useSSE(
       return;
     }
 
-    const token = localStorage.getItem('df_access_token');
-    if (token?.startsWith('demo-jwt-')) {
+    const initialToken = localStorage.getItem('df_access_token');
+    if (initialToken?.startsWith('demo-jwt-')) {
       setStatus('offline');
       return;
     }
@@ -45,10 +46,15 @@ export function useSSE(
     let closed = false;
     let attempt = 0;
 
-    const connect = () => {
+    const connect = (overrideToken?: string | null) => {
       if (closed) return;
+      const currentToken = overrideToken ?? localStorage.getItem('df_access_token');
+      if (currentToken?.startsWith('demo-jwt-')) {
+        setStatus('offline');
+        return;
+      }
       const params = new URLSearchParams({ topics: topics.join(',') });
-      if (token) params.set('token', token);
+      if (currentToken) params.set('token', currentToken);
 
       try {
         es = new EventSource(`/api/v1/stream?${params.toString()}`);
@@ -96,7 +102,12 @@ export function useSSE(
           }
           setStatus('reconnecting');
           const backoff = Math.min(15000, 1500 * Math.pow(2, attempt - 1));
-          timer = setTimeout(connect, backoff);
+          timer = setTimeout(async () => {
+            if (closed) return;
+            const refreshed = await refreshAccessToken();
+            if (closed) return;
+            connect(refreshed);
+          }, backoff);
         };
       } catch {
         setStatus('offline');

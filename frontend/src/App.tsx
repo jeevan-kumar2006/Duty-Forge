@@ -103,10 +103,16 @@ const AuthenticatedApp: React.FC = () => {
   );
 };
 
+const AppRoot: React.FC = () => {
+  const { user } = useAuth();
+  if (!user) return <LoginPage />;
+  return <AuthenticatedApp key={user.id} />;
+};
+
 export const App: React.FC = () => (
   <I18nProvider>
     <AuthProvider>
-      <AuthenticatedApp />
+      <AppRoot />
     </AuthProvider>
   </I18nProvider>
 );

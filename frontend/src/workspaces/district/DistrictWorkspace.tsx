@@ -559,7 +559,9 @@ export const DistrictWorkspace: React.FC = () => {
                 )}
                 {verifyRes.ok ? t('district.chainValid') : t('district.chainBroken')} ({verifyRes.checked_rows} rows)
               </span>
-              <code className="font-mono text-[11px]">tip: {verifyRes.last_hash.slice(0, 20)}…</code>
+              <code className="font-mono text-[11px]">
+                tip: {verifyRes.last_hash ? `${verifyRes.last_hash.slice(0, 20)}…` : 'ok'}
+              </code>
             </div>
           )}
           <div className="overflow-x-auto">

@@ -358,6 +358,35 @@ export function clearTokens() {
   localStorage.removeItem('df_user');
 }
 
+let refreshInFlight: Promise<string | null> | null = null;
+
+export async function refreshAccessToken(): Promise<string | null> {
+  if (refreshInFlight) return refreshInFlight;
+  const rt = getRefreshToken();
+  if (!rt || rt.startsWith('demo-jwt-')) return null;
+
+  refreshInFlight = (async () => {
+    try {
+      const refRes = await fetch(`${BASE}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: rt }),
+      });
+      if (!refRes.ok) return null;
+      const data = (await refRes.json()) as TokenResponse;
+      if (!data.access_token) return null;
+      saveTokens(data.access_token, data.refresh_token);
+      return data.access_token;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
 async function rawRequest<T>(
   path: string,
   options: RequestInit = {},
@@ -373,19 +402,9 @@ async function rawRequest<T>(
   const res = await fetch(`${BASE}${path}`, { ...options, headers });
 
   if (res.status === 401 && retry && getRefreshToken()) {
-    try {
-      const refRes = await fetch(`${BASE}/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: getRefreshToken() }),
-      });
-      if (refRes.ok) {
-        const data = (await refRes.json()) as TokenResponse;
-        saveTokens(data.access_token, data.refresh_token);
-        return rawRequest<T>(path, options, false);
-      }
-    } catch {
-      // fall through
+    const newAccess = await refreshAccessToken();
+    if (newAccess) {
+      return rawRequest<T>(path, options, false);
     }
   }
 
@@ -882,9 +901,51 @@ export const api = {
     );
   },
 
+  async getLatestRoster(stationId: number): Promise<Roster | null> {
+    return withFallback(
+      async () => {
+        const list = await rawRequest<Array<{ id: number }>>(`/rosters?station_id=${stationId}`);
+        if (!Array.isArray(list) || list.length === 0) return null;
+        const latestId = list[0]?.id;
+        if (latestId == null) return null;
+        return api.getRoster(String(latestId));
+      },
+      () => demoRoster,
+    );
+  },
+
   async getRoster(rosterId: string): Promise<Roster> {
     return withFallback(
-      () => rawRequest<Roster>(`/rosters/${rosterId}`),
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>>(`/rosters/${rosterId}`);
+        const metricsRaw = (raw.metrics ?? {}) as Record<string, unknown>;
+        const consRaw = (raw.conservation ?? {}) as Record<string, unknown>;
+        return {
+          id: String(raw.id ?? rosterId),
+          station_id: Number(raw.station_id ?? 1),
+          period: (String(raw.period ?? 'WEEKLY') as Roster['period']),
+          start_date: String(raw.start_date ?? ''),
+          end_date: String(raw.end_date ?? ''),
+          state: (String(raw.state ?? 'DRAFT') as Roster['state']),
+          version: Number(raw.version ?? 1),
+          engine_version: String(raw.engine_version ?? '0.3.0'),
+          rule_config_version: Number(raw.rule_config_version ?? 1),
+          proposal_hash: String(raw.proposal_hash ?? ''),
+          snapshot_hash: String(raw.snapshot_hash ?? ''),
+          metrics: {
+            gini: Number(metricsRaw.gini ?? 0),
+            max_consec_nights: Number(metricsRaw.max_consec_nights ?? 0),
+            filled_count: Number(metricsRaw.filled_count ?? (Array.isArray(raw.assignments) ? raw.assignments.length : 0)),
+            unfilled_count: Number(metricsRaw.unfilled_count ?? (Array.isArray(raw.unfilled) ? raw.unfilled.length : 0)),
+            generation_ms: Number(metricsRaw.generation_ms ?? 0),
+          },
+          conservation_delta: Number(consRaw.delta ?? raw.conservation_delta ?? 0),
+          open_drifts: Number(raw.open_drifts ?? 0),
+          assignments: Array.isArray(raw.assignments) ? (raw.assignments as Roster['assignments']) : [],
+          unfilled: Array.isArray(raw.unfilled) ? (raw.unfilled as Roster['unfilled']) : [],
+          history: Array.isArray(raw.history) ? (raw.history as Roster['history']) : [],
+        };
+      },
       () => demoRoster,
     );
   },
@@ -1105,14 +1166,87 @@ export const api = {
   // District & Harvest
   async getDistrictDashboard(): Promise<DistrictStationSummary[]> {
     return withFallback(
-      () => rawRequest<DistrictStationSummary[]>('/dashboard/district'),
+      async () => {
+        const raw = await rawRequest<unknown>('/dashboard/district');
+        const list = Array.isArray(raw)
+          ? raw
+          : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).stations)
+            ? ((raw as Record<string, unknown>).stations as Record<string, unknown>[])
+            : [];
+        return list.map((s) => {
+          const item = s as Record<string, unknown>;
+          const byRankRaw = (item.by_rank ?? {}) as Record<string, Record<string, number>>;
+          const by_rank = REGULAR_RANKS.map((rank) => {
+            const br = byRankRaw[rank] ?? {};
+            const sanctioned = Number(br.sanctioned ?? 0);
+            const actual = Number(br.actual ?? 0);
+            const vacant = Number(br.vacant ?? sanctioned - actual);
+            return {
+              rank,
+              sanctioned,
+              actual,
+              ood: Number(br.ood ?? 0),
+              vacant,
+              present: Number(br.present ?? actual),
+              available: Number(br.available ?? actual),
+              deployed: Number(br.deployed ?? 0),
+            };
+          });
+          const sanctioned = Number(item.sanctioned ?? item.sanctioned_total ?? 0);
+          const actual = Number(item.actual ?? item.actual_total ?? 0);
+          const vacant = Number(item.vacant ?? item.vacant_total ?? sanctioned - actual);
+          const available = Number(item.available ?? item.available_total ?? actual);
+          return {
+            station_id: Number(item.station_id ?? item.id ?? 0),
+            code: String(item.code ?? ''),
+            name_en: String(item.name_en ?? ''),
+            name_kn: String(item.name_kn ?? item.name_en ?? ''),
+            subdivision_id: Number(item.subdivision_id ?? 0),
+            subdivision_name: String(
+              item.subdivision_name ??
+                (Number(item.subdivision_id) === 1 ? 'Shivamogga Urban' : 'Sub-Division'),
+            ),
+            sanctioned,
+            actual,
+            vacant,
+            available,
+            deployed: Number(item.deployed ?? Math.max(0, actual - available)),
+            gini: Number(item.gini ?? 0),
+            deficit: Number(item.deficit ?? item.unfilled_slots ?? vacant),
+            open_drifts: Number(item.open_drifts ?? 0),
+            by_rank,
+          };
+        });
+      },
       () => DEMO_DISTRICT_SUMMARY,
     );
   },
 
   async getShortages(): Promise<ShortageRow[]> {
     return withFallback(
-      () => rawRequest<ShortageRow[]>('/shortages'),
+      async () => {
+        const raw = await rawRequest<unknown>('/shortages');
+        const list = Array.isArray(raw) ? raw : [];
+        return list.map((row) => {
+          const r = (row ?? {}) as Record<string, unknown>;
+          const rc =
+            r.root_cause && typeof r.root_cause === 'object'
+              ? (r.root_cause as Record<string, unknown>)
+              : {};
+          return {
+            station_id: Number(r.station_id ?? 0),
+            station_name: String(r.station_name ?? ''),
+            rank: (String(r.rank ?? rc.rank ?? 'PC') as Rank),
+            block: String(r.block ?? r.slot_key ?? r.tpl_code ?? ''),
+            required: Number(r.required ?? 1),
+            eligible: Number(r.eligible ?? 0),
+            deficit: Number(r.deficit ?? 1),
+            dominant_cause: String(
+              r.dominant_cause ?? rc.dominant ?? rc.reason ?? r.tpl_code ?? 'Unfilled slot',
+            ),
+          };
+        });
+      },
       () => DEMO_SHORTAGES,
     );
   },
@@ -1138,21 +1272,118 @@ export const api = {
   // Forensics
   async getForensicsBurden(): Promise<ForensicBurdenPoint[]> {
     return withFallback(
-      () => rawRequest<ForensicBurdenPoint[]>('/forensics/burden'),
+      async () => {
+        const raw = await rawRequest<unknown>('/forensics/burden');
+        const list = Array.isArray(raw)
+          ? raw
+          : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).officers)
+            ? ((raw as Record<string, unknown>).officers as Record<string, unknown>[])
+            : [];
+        return list.map((p): ForensicBurdenPoint => {
+          const item = (p ?? {}) as Record<string, unknown>;
+          return {
+            personnel_id: String(item.personnel_id ?? ''),
+            label: String(item.label ?? item.belt_no ?? item.personnel_id ?? ''),
+            station_name: String(item.station_name ?? ''),
+            rank: (String(item.rank ?? 'PC') as Rank),
+            su_added: Number(item.su_added ?? 0),
+            su_removed: Number(item.su_removed ?? 0),
+            net_burden: Number(item.net_burden ?? item.net_burden_su ?? 0),
+            z_score: Number(item.z_score ?? 0),
+            override_count: Number(
+              item.override_count ?? Number(item.additions ?? 0) + Number(item.removals ?? 0),
+            ),
+            flagged: Boolean(item.flagged ?? item.flag),
+          };
+        });
+      },
       () => DEMO_FORENSICS_BURDEN,
     );
   },
 
   async getForensicsClusters(): Promise<ReasonCluster[]> {
     return withFallback(
-      () => rawRequest<ReasonCluster[]>('/forensics/reason-clusters'),
+      async () => {
+        const raw = await rawRequest<unknown>('/forensics/reason-clusters');
+        const list = Array.isArray(raw)
+          ? raw
+          : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).clusters)
+            ? ((raw as Record<string, unknown>).clusters as Record<string, unknown>[])
+            : [];
+        const total = list.reduce((sum, c) => sum + Number((c as Record<string, unknown>).count ?? 0), 0) || 1;
+        return list.map((c, idx): ReasonCluster => {
+          const item = (c ?? {}) as Record<string, unknown>;
+          const count = Number(item.count ?? 0);
+          const rawLabel = String(item.label ?? 'OPERATIONAL').toUpperCase();
+          const label: ReasonCluster['label'] =
+            rawLabel === 'VAGUE' || rawLabel === 'MEDICAL' || rawLabel === 'ADMINISTRATIVE'
+              ? rawLabel
+              : rawLabel.includes('VAGUE')
+                ? 'VAGUE'
+                : rawLabel.includes('MED')
+                  ? 'MEDICAL'
+                  : rawLabel.includes('ADMIN')
+                    ? 'ADMINISTRATIVE'
+                    : 'OPERATIONAL';
+          const examples = Array.isArray(item.examples)
+            ? (item.examples as string[])
+            : Array.isArray(item.sample_texts)
+              ? (item.sample_texts as string[])
+              : Array.isArray(item.top_terms)
+                ? (item.top_terms as string[])
+                : [];
+          return {
+            cluster_id: Number(item.cluster_id ?? idx + 1),
+            label,
+            count,
+            share_pct: Number(item.share_pct ?? Math.round((count / total) * 100)),
+            examples,
+            vague_score: Number(item.vague_score ?? item.vague_share ?? 0),
+          };
+        });
+      },
       () => DEMO_REASON_CLUSTERS,
     );
   },
 
   async getForensicsFlags(): Promise<ForensicFlag[]> {
     return withFallback(
-      () => rawRequest<ForensicFlag[]>('/forensics/flags'),
+      async () => {
+        const raw = await rawRequest<unknown>('/forensics/flags');
+        const list = Array.isArray(raw)
+          ? raw
+          : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).flags)
+            ? ((raw as Record<string, unknown>).flags as Record<string, unknown>[])
+            : [];
+        return list.map((f, idx): ForensicFlag => {
+          const item = (f ?? {}) as Record<string, unknown>;
+          const rawKind = String(item.kind ?? 'BURDEN_OUTLIER').toUpperCase();
+          const kind: ForensicFlag['kind'] =
+            rawKind === 'BURDEN_OUTLIER' ||
+            rawKind === 'CONCENTRATION' ||
+            rawKind === 'VAGUE_REASONS' ||
+            rawKind === 'GINI_ALERT'
+              ? rawKind
+              : rawKind.includes('VAGUE')
+                ? 'VAGUE_REASONS'
+                : rawKind.includes('CONC')
+                  ? 'CONCENTRATION'
+                  : rawKind.includes('GINI')
+                    ? 'GINI_ALERT'
+                    : 'BURDEN_OUTLIER';
+          return {
+            id: String(item.id ?? `flag-${idx + 1}`),
+            station_name: String(item.station_name ?? 'District'),
+            kind,
+            severity: (item.severity === 'HIGH' || item.severity === 'MEDIUM' || item.severity === 'LOW'
+              ? item.severity
+              : 'MEDIUM') as ForensicFlag['severity'],
+            summary: String(item.summary ?? rawKind.replace(/_/g, ' ')),
+            detail: String(item.detail ?? ''),
+            advisory: true,
+          };
+        });
+      },
       () => DEMO_FORENSIC_FLAGS,
     );
   },
@@ -1164,11 +1395,22 @@ export const api = {
     params: Record<string, string>,
   ): Promise<ReportJob> {
     return withFallback(
-      () =>
-        rawRequest<ReportJob>(`/reports/${code}?fmt=${fmt}`, {
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>>(`/reports/${code}?fmt=${fmt}`, {
           method: 'POST',
           body: JSON.stringify(params),
-        }),
+        });
+        return {
+          id: String(raw.id ?? raw.job_id ?? `rpt-${code}-${Date.now()}`),
+          code: (String(raw.code ?? code) as ReportJob['code']),
+          title_en: String(raw.title_en ?? `Report ${code}`),
+          title_kn: String(raw.title_kn ?? `ವರದಿ ${code}`),
+          fmt: (String(raw.fmt ?? fmt) as 'pdf' | 'csv'),
+          sha256: String(raw.sha256 ?? ''),
+          generated_at: String(raw.generated_at ?? raw.at ?? new Date().toISOString()),
+          generated_by: String(raw.generated_by ?? raw.by_user ?? 'DCRB Oversight'),
+        };
+      },
       () => ({
         id: `rpt-${code}-${Date.now()}`,
         code,
@@ -1185,14 +1427,48 @@ export const api = {
   // Audit
   async getAudit(): Promise<AuditEntry[]> {
     return withFallback(
-      () => rawRequest<AuditEntry[]>('/audit'),
+      async () => {
+        const raw = await rawRequest<unknown>('/audit');
+        const list = Array.isArray(raw) ? raw : [];
+        return list.map((a, idx): AuditEntry => {
+          const item = (a ?? {}) as Record<string, unknown>;
+          return {
+            id: Number(item.id ?? idx + 1),
+            at: String(item.at ?? ''),
+            actor: String(item.actor ?? 'system'),
+            actor_role: (String(item.actor_role ?? 'SYSADMIN') as AuditEntry['actor_role']),
+            acting_for: typeof item.acting_for === 'string' ? item.acting_for : null,
+            station_id: typeof item.station_id === 'number' ? item.station_id : null,
+            action: String(item.action ?? ''),
+            entity: String(item.entity ?? ''),
+            entity_id: String(item.entity_id ?? ''),
+            reason: typeof item.reason === 'string' ? item.reason : null,
+            prev_hash: String(item.prev_hash ?? ''),
+            row_hash: String(item.row_hash ?? ''),
+          };
+        });
+      },
       () => demoAudit,
     );
   },
 
   async verifyAuditChain(): Promise<AuditVerifyResult> {
     return withFallback(
-      () => rawRequest<AuditVerifyResult>('/audit/verify'),
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>>('/audit/verify');
+        return {
+          ok: Boolean(raw.ok),
+          checked_rows: Number(raw.checked_rows ?? raw.checked ?? 0),
+          broken_row_id:
+            typeof raw.broken_row_id === 'number'
+              ? raw.broken_row_id
+              : typeof raw.broken_id === 'number'
+                ? raw.broken_id
+                : null,
+          verified_at: String(raw.verified_at ?? new Date().toISOString()),
+          last_hash: String(raw.last_hash ?? ''),
+        };
+      },
       () => DEMO_AUDIT_VERIFY,
     );
   },
@@ -1200,7 +1476,35 @@ export const api = {
   // Notifications & Broadcasts
   async getNotifications(): Promise<NotificationItem[]> {
     return withFallback(
-      () => rawRequest<NotificationItem[]>('/notifications'),
+      async () => {
+        const raw = await rawRequest<unknown>('/notifications');
+        const list = Array.isArray(raw) ? raw : [];
+        return list.map((n, idx): NotificationItem => {
+          const item = (n ?? {}) as Record<string, unknown>;
+          const payload =
+            item.payload && typeof item.payload === 'object'
+              ? (item.payload as Record<string, unknown>)
+              : {};
+          const rawKind = String(item.kind ?? 'ROSTER_PUBLISHED').toUpperCase();
+          const kind: NotificationItem['kind'] =
+            rawKind === 'ROSTER_PUBLISHED' ||
+            rawKind === 'DUTY_CHANGED' ||
+            rawKind === 'DOMINO_ALERT' ||
+            rawKind === 'SHORTAGE' ||
+            rawKind === 'APPROVAL' ||
+            rawKind === 'REMINDER'
+              ? rawKind
+              : 'ROSTER_PUBLISHED';
+          return {
+            id: String(item.id ?? `n-${idx}`),
+            kind,
+            title: String(item.title ?? payload.title ?? rawKind.replace(/_/g, ' ')),
+            body: String(item.body ?? payload.message ?? payload.body ?? ''),
+            created_at: String(item.created_at ?? '').slice(0, 16).replace('T', ' '),
+            read: Boolean(item.read ?? item.read_at),
+          };
+        });
+      },
       () => demoNotifications,
     );
   },
