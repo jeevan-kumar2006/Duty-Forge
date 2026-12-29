@@ -113,18 +113,16 @@ async def list_notifications(
     user: UserPrincipal = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = (await db.execute(select(Notification).order_by(Notification.id.desc()).limit(100))).scalars().all()
     allowed = allowed_station_ids(user)
+    query = select(Notification).where(
+        Notification.to_personnel.is_(None) | (Notification.to_personnel == user.personnel_id),
+        Notification.to_role.is_(None) | (Notification.to_role == user.role),
+    )
+    if allowed is not None:
+        query = query.where(Notification.station_id.is_(None) | Notification.station_id.in_(allowed))
+    rows = await db.scalars(query.order_by(Notification.id.desc()).limit(100))
     out = []
     for n in rows:
-        if n.to_personnel and user.personnel_id and n.to_personnel == user.personnel_id:
-            pass
-        elif n.to_role and n.to_role == user.role and (allowed is None or n.station_id is None or n.station_id in allowed):
-            pass
-        elif not n.to_personnel and not n.to_role and (allowed is None or n.station_id in allowed):
-            pass
-        else:
-            continue
         out.append(
             {
                 "id": n.id,
@@ -147,7 +145,12 @@ async def mark_notification_read(
     n = await db.get(Notification, notif_id)
     if n is None:
         raise HTTPException(status_code=404, detail="Notification not found")
-    n.read_at = datetime.now(timezone.utc)
+    allowed = allowed_station_ids(user)
+    if ((n.to_personnel and n.to_personnel != user.personnel_id)
+            or (n.to_role and n.to_role != user.role)
+            or (allowed is not None and n.station_id is not None and n.station_id not in allowed)):
+        raise HTTPException(404, "Notification not found")
+    n.read_at = n.read_at or datetime.now(timezone.utc)
     await db.commit()
     return {"ok": True, "id": n.id}
 
@@ -206,6 +209,8 @@ async def list_audit(
     db: AsyncSession = Depends(get_db),
 ):
     q = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
+    if user.role != "SP":
+        q = q.where(AuditLog.entity != "incident")
     if entity:
         q = q.where(AuditLog.entity == entity)
     rows = (await db.execute(q)).scalars().all()
@@ -247,6 +252,8 @@ async def stream_events(
     if topics:
         parsed = {t.strip() for t in topics.split(",") if t.strip()}
         topic_set = parsed & VALID_TOPICS if parsed else None
+    if user.role not in ("SP", "DYSP", "SHO"):
+        topic_set = (VALID_TOPICS if topic_set is None else topic_set) - {"incident.changed"}
     station_set = allowed_station_ids(user)
     return StreamingResponse(
         sse_hub.stream(topics=topic_set, station_ids=station_set),

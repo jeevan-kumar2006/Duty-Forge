@@ -387,7 +387,7 @@ export async function refreshAccessToken(): Promise<string | null> {
   return refreshInFlight;
 }
 
-async function rawRequest<T>(
+export async function rawRequest<T>(
   path: string,
   options: RequestInit = {},
   retry = true,
@@ -1197,6 +1197,10 @@ export const api = {
           const vacant = Number(item.vacant ?? item.vacant_total ?? sanctioned - actual);
           const available = Number(item.available ?? item.available_total ?? actual);
           return {
+            latitude: typeof item.latitude === 'number' ? item.latitude : null,
+            longitude: typeof item.longitude === 'number' ? item.longitude : null,
+            location_source: typeof item.location_source === 'string' ? item.location_source : null,
+            open_incident_count: typeof item.open_incident_count === 'number' ? item.open_incident_count : undefined,
             station_id: Number(item.station_id ?? item.id ?? 0),
             code: String(item.code ?? ''),
             name_en: String(item.name_en ?? ''),
@@ -1210,7 +1214,7 @@ export const api = {
             actual,
             vacant,
             available,
-            deployed: Number(item.deployed ?? Math.max(0, actual - available)),
+            deployed: item.deployed == null && item.deployed_total == null ? null : Number(item.deployed ?? item.deployed_total),
             gini: Number(item.gini ?? 0),
             deficit: Number(item.deficit ?? item.unfilled_slots ?? vacant),
             open_drifts: Number(item.open_drifts ?? 0),
@@ -1492,14 +1496,14 @@ export const api = {
             rawKind === 'DOMINO_ALERT' ||
             rawKind === 'SHORTAGE' ||
             rawKind === 'APPROVAL' ||
-            rawKind === 'REMINDER'
-              ? rawKind
+            rawKind === 'REMINDER' || rawKind.startsWith('INCIDENT_')
+              ? rawKind as NotificationItem['kind']
               : 'ROSTER_PUBLISHED';
           return {
             id: String(item.id ?? `n-${idx}`),
             kind,
             title: String(item.title ?? payload.title ?? rawKind.replace(/_/g, ' ')),
-            body: String(item.body ?? payload.message ?? payload.body ?? ''),
+            body: String(item.body ?? payload.message ?? payload.body ?? (payload.incident_id ? 'Incident ' + String(payload.incident_id).slice(0, 8) : '')),
             created_at: String(item.created_at ?? '').slice(0, 16).replace('T', ' '),
             read: Boolean(item.read ?? item.read_at),
           };

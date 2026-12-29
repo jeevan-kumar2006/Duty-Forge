@@ -1,5 +1,6 @@
 """Rosters: generate, get, override (hard-gate block vs soft force), candidates, submit/approve/publish, history, explain."""
 from __future__ import annotations
+from ...services.dispatch import guard_roster
 
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -344,6 +345,7 @@ async def override_assignment(
             burden_removed = Decimal(str(round(float(tpl.strain_su) * (1.25 if tpl.is_night else 1.0), 2)))
 
     if body.added_personnel:
+        await guard_roster(db, body.added_personnel, slot.during_start, slot.during_end)
         new_assign = Assignment(
             slot_id=slot.id,
             personnel_id=body.added_personnel,

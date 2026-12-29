@@ -1,3 +1,4 @@
+import { ResponseDesk } from '../../features/incidents/ResponseDesk';
 import React, { useEffect, useState } from 'react';
 import {
   Calendar,
@@ -73,6 +74,7 @@ export const MyDutyWorkspace: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {user?.role === 'PERSONNEL' && <ResponseDesk key={user.id} />}
       {toast && (
         <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-lg px-4 py-2 text-xs font-medium flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-600" />

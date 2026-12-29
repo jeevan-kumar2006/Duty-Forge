@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
 import { refreshAccessToken } from '../api/client';
+import { useEffect, useRef, useState } from 'react';
 
 export type SSEStatus = 'connected' | 'reconnecting' | 'offline';
 
@@ -18,6 +18,8 @@ const DEFAULT_TOPICS = [
   'board.delta',
   'reminder',
   'drift',
+  'incident.changed',
+  'station.changed',
 ];
 
 export function useSSE(
@@ -35,92 +37,52 @@ export function useSSE(
       return;
     }
 
-    const initialToken = localStorage.getItem('df_access_token');
-    if (initialToken?.startsWith('demo-jwt-')) {
+    const token = localStorage.getItem('df_access_token');
+    if (token?.startsWith('demo-jwt-')) {
       setStatus('offline');
       return;
     }
 
-    let es: EventSource | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let closed = false;
-    let attempt = 0;
-
-    const connect = (overrideToken?: string | null) => {
-      if (closed) return;
-      const currentToken = overrideToken ?? localStorage.getItem('df_access_token');
-      if (currentToken?.startsWith('demo-jwt-')) {
-        setStatus('offline');
-        return;
-      }
-      const params = new URLSearchParams({ topics: topics.join(',') });
-      if (currentToken) params.set('token', currentToken);
-
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let failures = 0;
+    const connect = async () => {
       try {
-        es = new EventSource(`/api/v1/stream?${params.toString()}`);
-
-        es.onopen = () => {
-          attempt = 0;
-          setStatus('connected');
-        };
-
-        for (const topic of topics) {
-          es.addEventListener(topic, (raw) => {
-            try {
-              const data = JSON.parse((raw as MessageEvent).data);
-              handlerRef.current?.({ topic, data, at: new Date().toISOString() });
-            } catch {
-              handlerRef.current?.({
-                topic,
-                data: (raw as MessageEvent).data,
-                at: new Date().toISOString(),
-              });
-            }
-          });
+        const access = localStorage.getItem('df_access_token');
+        const params = new URLSearchParams({ topics: topics.join(',') });
+        const response = await fetch('/api/v1/stream?' + params, {
+          headers: {Authorization: 'Bearer ' + access},
+          signal: controller.signal,
+        });
+        if (response.status === 401) await refreshAccessToken();
+        if (!response.ok || !response.body) throw Error();
+        failures = 0;
+        setStatus('connected');
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = '';
+        while (!controller.signal.aborted) {
+          const {value,done} = await reader.read();
+          if (done) break;
+          buffer += value;
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            const line = frame.split('\n').find(l => l.startsWith('data:'));
+            if (!line) continue;
+            const data = JSON.parse(line.slice(5));
+            handlerRef.current?.({topic:data.topic ?? 'connected', data, at:new Date().toISOString()});
+          }
         }
-
-        es.onmessage = (raw) => {
-          try {
-            const parsed = JSON.parse(raw.data);
-            handlerRef.current?.({
-              topic: parsed?.topic ?? 'message',
-              data: parsed,
-              at: new Date().toISOString(),
-            });
-          } catch {
-            // ignore non-json heartbeat
-          }
-        };
-
-        es.onerror = () => {
-          es?.close();
-          if (closed) return;
-          attempt += 1;
-          if (attempt > 4) {
-            setStatus('offline');
-            return;
-          }
-          setStatus('reconnecting');
-          const backoff = Math.min(15000, 1500 * Math.pow(2, attempt - 1));
-          timer = setTimeout(async () => {
-            if (closed) return;
-            const refreshed = await refreshAccessToken();
-            if (closed) return;
-            connect(refreshed);
-          }, backoff);
-        };
       } catch {
-        setStatus('offline');
+        if (controller.signal.aborted) return;
+      }
+      if (!controller.signal.aborted) {
+        setStatus(++failures > 4 ? 'offline' : 'reconnecting');
+        timer = setTimeout(connect, Math.min(15000, 1500 * 2 ** failures));
       }
     };
-
-    connect();
-
-    return () => {
-      closed = true;
-      if (timer) clearTimeout(timer);
-      es?.close();
-    };
+    void connect();
+    return () => {controller.abort(); clearTimeout(timer)};
   }, [enabled, topics.join(',')]);
 
   return status;

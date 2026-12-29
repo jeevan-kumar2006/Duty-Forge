@@ -920,10 +920,10 @@ export const DEMO_DOMINO_PLAN: DominoPlan = {
   ],
 };
 
-export const DEMO_DISTRICT_SUMMARY: DistrictStationSummary[] = [
+export const DEMO_DISTRICT_SUMMARY: Array<Omit<DistrictStationSummary, "by_rank"> & { by_rank: StationBoard["strength"] }> = [
   {
     station_id: 1,
-    code: 'VNGR',
+    code: 'VNGR', latitude: 13.949, longitude: 75.551, location_source: 'synthetic',
     name_en: 'Vinobanagar',
     name_kn: 'ವಿನೋಬನಗರ',
     subdivision_id: 1,
@@ -940,7 +940,7 @@ export const DEMO_DISTRICT_SUMMARY: DistrictStationSummary[] = [
   },
   {
     station_id: 2,
-    code: 'DDPT',
+    code: 'DDPT', latitude: 13.929, longitude: 75.573, location_source: 'synthetic',
     name_en: 'Doddapete',
     name_kn: 'ದೊಡ್ಡಪೇಟೆ',
     subdivision_id: 1,
@@ -963,7 +963,7 @@ export const DEMO_DISTRICT_SUMMARY: DistrictStationSummary[] = [
   },
   {
     station_id: 3,
-    code: 'KOTE',
+    code: 'KOTE', latitude: 13.921, longitude: 75.58, location_source: 'synthetic',
     name_en: 'Kote',
     name_kn: 'ಕೋಟೆ',
     subdivision_id: 1,
@@ -986,7 +986,7 @@ export const DEMO_DISTRICT_SUMMARY: DistrictStationSummary[] = [
   },
   {
     station_id: 4,
-    code: 'TNGR',
+    code: 'TNGR', latitude: 13.887, longitude: 75.61, location_source: 'synthetic',
     name_en: 'Tunga Nagar',
     name_kn: 'ತುಂಗಾನಗರ',
     subdivision_id: 2,

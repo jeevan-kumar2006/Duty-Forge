@@ -13,6 +13,7 @@ subdivisions:
 
 stations:
   - code: "DODDAPETE"
+    demo_point: [13.929, 75.573]
     name_en: "Doddapete Police Station"
     name_kn: "ದೊಡ್ಡಪೇಟೆ ಪೊಲೀಸ್ ಠಾಣೆ"
     subdivision: "SHIVAMOGGA_URBAN"
@@ -24,6 +25,7 @@ stations:
     training_count: 0
 
   - code: "KOTE"
+    demo_point: [13.921, 75.58]
     name_en: "Kote Police Station"
     name_kn: "ಕೋಟೆ ಪೊಲೀಸ್ ಠಾಣೆ"
     subdivision: "SHIVAMOGGA_URBAN"
@@ -35,6 +37,7 @@ stations:
     training_count: 1
 
   - code: "TUNGA_NAGAR"
+    demo_point: [13.887, 75.61]
     name_en: "Tunga Nagar Police Station"
     name_kn: "ತುಂಗಾನಗರ ಪೊಲೀಸ್ ಠಾಣೆ"
     subdivision: "SHIVAMOGGA_RURAL"

@@ -152,6 +152,10 @@ async def _load_principal(
         if sc.district_id is not None:
             district_ids.add(sc.district_id)
 
+    # District grants must not widen the subdivision supervisor's jurisdiction.
+    if user.role == Role.DYSP.value:
+        district_ids.clear()
+        station_ids.clear()
     # Expand subdivision scopes into concrete station_ids for convenient filtering
     if subdivision_ids:
         st_res = await db.execute(select(Station.id).where(Station.subdivision_id.in_(subdivision_ids)))

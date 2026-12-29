@@ -47,7 +47,15 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [user, workspace, stationId, boardDate]);
 
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) api.getNotifications().then(setNotifications);
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [user]);
   const sseStatus = useSSE(Boolean(user), () => {
+    window.dispatchEvent(new Event('df:refresh'));
     api.getNotifications().then(setNotifications);
     if (workspace === 'board') {
       api.getStationBoard(stationId, boardDate).then(setSharedBoard);

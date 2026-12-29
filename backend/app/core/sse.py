@@ -15,6 +15,8 @@ from .config import settings
 logger = logging.getLogger(__name__)
 
 VALID_TOPICS = {
+    "station.changed",
+    "incident.changed",
     "roster.published",
     "assignment.changed",
     "domino.alert",
@@ -26,23 +28,31 @@ VALID_TOPICS = {
 }
 
 
+Subscription = tuple[asyncio.Queue, frozenset[str] | None, frozenset[int] | None]
+
+
 class SSEHub:
     def __init__(self) -> None:
-        self._subscribers: Set[tuple[asyncio.Queue, Optional[Set[str]], Optional[Set[int]]]] = set()
+        self._subscribers: Set[Subscription] = set()
         self._lock = asyncio.Lock()
 
     async def subscribe(
         self,
         topics: Optional[Set[str]] = None,
         station_ids: Optional[Set[int]] = None,
-    ) -> tuple[asyncio.Queue, Optional[Set[str]], Optional[Set[int]]]:
+    ) -> Subscription:
         q: asyncio.Queue = asyncio.Queue(maxsize=200)
-        entry = (q, topics, station_ids)
+        # Snapshot the filters so the entry stays hashable until disconnect.
+        entry = (
+            q,
+            frozenset(topics) if topics is not None else None,
+            frozenset(station_ids) if station_ids is not None else None,
+        )
         async with self._lock:
             self._subscribers.add(entry)
         return entry
 
-    async def unsubscribe(self, entry: tuple[asyncio.Queue, Optional[Set[str]], Optional[Set[int]]]) -> None:
+    async def unsubscribe(self, entry: Subscription) -> None:
         async with self._lock:
             self._subscribers.discard(entry)
 
@@ -61,7 +71,7 @@ class SSEHub:
         async with self._lock:
             subs = list(self._subscribers)
         for q, topics, allowed_stations in subs:
-            if topics and topic not in topics:
+            if topics is not None and topic not in topics:
                 continue
             if allowed_stations is not None and station_id is not None and station_id not in allowed_stations:
                 continue
@@ -77,10 +87,11 @@ class SSEHub:
         heartbeat_seconds: int = 15,
     ) -> AsyncGenerator[str, None]:
         entry = await self.subscribe(topics=topics, station_ids=station_ids)
-        q = entry[0]
+        q, subscribed_topics, _ = entry
         try:
             # Initial hello frame
-            yield f"event: connected\ndata: {json.dumps({'ok': True, 'topics': sorted(topics) if topics else sorted(VALID_TOPICS)})}\n\n"
+            advertised = VALID_TOPICS if subscribed_topics is None else subscribed_topics
+            yield f"event: connected\ndata: {json.dumps({'ok': True, 'topics': sorted(advertised)})}\n\n"
             while True:
                 try:
                     event = await asyncio.wait_for(q.get(), timeout=heartbeat_seconds)

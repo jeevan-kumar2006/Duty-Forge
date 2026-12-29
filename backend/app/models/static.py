@@ -23,6 +23,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
 )
+from sqlalchemy import event
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base
@@ -62,11 +63,26 @@ class Station(Base):
     code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
     name_en: Mapped[str] = mapped_column(Text, nullable=False)
     name_kn: Mapped[str] = mapped_column(Text, nullable=False)
+    latitude: Mapped[Optional[float]]
+    longitude: Mapped[Optional[float]]
+    location_source: Mapped[Optional[str]] = mapped_column(String(16))
     rule_config_json: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     rule_config_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     subdivision: Mapped["Subdivision"] = relationship(back_populates="stations")
     sanctions: Mapped[List["StationSanction"]] = relationship(back_populates="station")
+
+
+@event.listens_for(Station, "before_insert")
+@event.listens_for(Station, "before_update")
+def validate_station_point(mapper, connection, station):
+    lat, lon, source = station.latitude, station.longitude, station.location_source
+    if lat is None and lon is None and source is None:
+        return
+    if (lat is None or lon is None or source not in ("synthetic", "verified")
+            or not -90 <= lat <= 90 or not -180 <= lon <= 180
+            or (70 <= lat <= 85 and 8 <= lon <= 20)):
+        raise ValueError("Invalid or reversed Shivamogga station coordinates")
 
 
 class StationSanction(Base):

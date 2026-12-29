@@ -1,5 +1,6 @@
 """Committer: persists engine RosterProposal atomically with audit + SSE events."""
 from __future__ import annotations
+from .dispatch import guard_roster
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -112,6 +113,7 @@ async def commit_proposal(
         rs = slot_rows_by_key.get(a.slot_id)
         if rs is None:
             continue
+        await guard_roster(db, a.officer_id, a.start, a.end)
         row = Assignment(
             slot_id=rs.id,
             personnel_id=a.officer_id,

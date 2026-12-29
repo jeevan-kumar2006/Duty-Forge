@@ -1,6 +1,7 @@
 # Ground-truth board: ವಿನೋಬನಗರ ಪೊಲೀಸ್ ಠಾಣೆ (Vinobanagar PS), ದಿನಾಂಕ 28-07-2026 (PESITM-ps1.pdf p.6)
 station:
   code: "VINOBANAGAR"
+  demo_point: [13.949, 75.551]
   name_en: "Vinobanagar Police Station"
   name_kn: "ವಿನೋಬನಗರ ಪೊಲೀಸ್ ಠಾಣೆ"
   subdivision: "SHIVAMOGGA_URBAN"

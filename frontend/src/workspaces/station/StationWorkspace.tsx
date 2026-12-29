@@ -1,3 +1,4 @@
+import { ResponseDesk } from '../../features/incidents/ResponseDesk';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Users,
@@ -216,6 +217,7 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
 
   return (
     <div className="space-y-4">
+      {user?.role === 'SHO' && <ResponseDesk key={user.id + ':' + stationId} stationId={stationId}/>}
       {toast && (
         <div className="no-print bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-lg px-4 py-2 text-xs font-medium flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-600" />

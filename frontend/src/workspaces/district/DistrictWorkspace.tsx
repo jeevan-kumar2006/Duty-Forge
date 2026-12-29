@@ -1,4 +1,6 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import { ResponseDesk } from '../../features/incidents/ResponseDesk';
+import { MapPinned } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
 import {
   Building2,
   Flame,
@@ -29,7 +31,7 @@ import { useI18n } from '../../i18n';
 import { Badge, Button, Card, StatTile } from '../../components/ui';
 import { BurdenScatterChart, GiniIndicator } from '../../components/Charts';
 
-type Tab = 'grid' | 'shortages' | 'equity' | 'harvest' | 'radar' | 'reports' | 'audit';
+type Tab = 'map' | 'grid' | 'shortages' | 'equity' | 'harvest' | 'radar' | 'reports' | 'audit';
 
 const REPORT_DEFS: { code: ReportJob['code']; en: string; kn: string }[] = [
   { code: 'R1', en: 'Strength Summary', kn: 'ಬಲಾಬಲ ಸಾರಾಂಶ' },
@@ -45,6 +47,7 @@ const REPORT_DEFS: { code: ReportJob['code']; en: string; kn: string }[] = [
 export const DistrictWorkspace: React.FC = () => {
   const { user } = useAuth();
   const { lang, t } = useI18n();
+  const [highlight, setHighlight] = useState<number>();
   const [tab, setTab] = useState<Tab>('grid');
   const [stations, setStations] = useState<DistrictStationSummary[]>([]);
   const [shortages, setShortages] = useState<ShortageRow[]>([]);
@@ -66,31 +69,44 @@ export const DistrictWorkspace: React.FC = () => {
   });
   const [harvestPlan, setHarvestPlan] = useState<HarvestPlan | null>(null);
 
-  const loadAll = useCallback(async () => {
-    const [ds, sh, b, cl, fl, au] = await Promise.all([
-      api.getDistrictDashboard(),
-      api.getShortages(),
-      api.getForensicsBurden(),
-      api.getForensicsClusters(),
-      api.getForensicsFlags(),
-      api.getAudit(),
-    ]);
-    // Scope filter for DySP (sub-division row-level scope)
-    const scoped =
-      user?.role === 'DYSP' && user.subdivision_id
-        ? ds.filter((s) => s.subdivision_id === user.subdivision_id)
-        : ds;
-    setStations(scoped);
-    setShortages(sh);
-    setBurden(b);
-    setClusters(cl);
-    setFlags(fl);
-    setAudit(au);
-  }, [user]);
+  const canAudit = ['SP', 'DCRB', 'SYSADMIN'].includes(user?.role ?? '');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    let active = true;
+    setLoading(true);
+    setError('');
+    async function loadTab() {
+      if (tab === 'map') return;
+      if (tab === 'radar') {
+        const [points, reasons, alerts] = await Promise.all([
+          api.getForensicsBurden(), api.getForensicsClusters(), api.getForensicsFlags(),
+        ]);
+        if (active) {
+          setBurden(points);
+          setClusters(reasons);
+          setFlags(alerts);
+        }
+      } else if (tab === 'shortages') {
+        const rows = await api.getShortages();
+        if (active) setShortages(rows);
+      } else if (tab === 'audit' && canAudit) {
+        const entries = await api.getAudit();
+        if (active) setAudit(entries);
+      } else if (tab !== 'harvest') {
+        const rows = await api.getDistrictDashboard();
+        if (active) setStations(user?.role === 'DYSP' && user.subdivision_id
+          ? rows.filter(s => s.subdivision_id === user.subdivision_id)
+          : rows);
+      }
+    }
+    loadTab().catch(err => {
+      if (active) setError(err instanceof Error ? err.message : 'Unable to load district data.');
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [tab, user, canAudit, retry]);
 
   const handleRunHarvest = async () => {
     const plan = await api.simulateHarvest({
@@ -103,8 +119,11 @@ export const DistrictWorkspace: React.FC = () => {
   };
 
   const handleVerifyAudit = async () => {
-    const res = await api.verifyAuditChain();
-    setVerifyRes(res);
+    try {
+      setVerifyRes(await api.verifyAuditChain());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify audit.');
+    }
   };
 
   const handleExport = async (code: ReportJob['code'], fmt: 'pdf' | 'csv') => {
@@ -118,13 +137,14 @@ export const DistrictWorkspace: React.FC = () => {
       actual: acc.actual + s.actual,
       vacant: acc.vacant + s.vacant,
       available: acc.available + s.available,
-      deployed: acc.deployed + s.deployed,
+      deployed: acc.deployed + (s.deployed ?? 0),
     }),
     { sanctioned: 0, actual: 0, vacant: 0, available: 0, deployed: 0 },
   );
 
   const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
     { key: 'grid', label: t('nav.districtGrid'), icon: <Building2 className="w-3.5 h-3.5" /> },
+    ...(['SP','DYSP'].includes(user?.role ?? '') ? [{ key: 'map' as const, label: lang === 'kn' ? 'ನಕ್ಷೆ ಮತ್ತು ತುರ್ತು ಸೇವೆ' : 'Map & emergencies', icon: <MapPinned size={15}/> }] : []),
     { key: 'shortages', label: t('nav.shortages'), icon: <Flame className="w-3.5 h-3.5" /> },
     { key: 'equity', label: t('nav.equity'), icon: <Scale className="w-3.5 h-3.5" /> },
     { key: 'harvest', label: t('nav.harvest'), icon: <ShieldCheck className="w-3.5 h-3.5" /> },
@@ -150,7 +170,7 @@ export const DistrictWorkspace: React.FC = () => {
 
       {/* Sub-tabs */}
       <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
-        {tabs.map((item) => (
+        {tabs.filter(item => item.key !== 'audit' || canAudit).map((item) => (
           <button
             key={item.key}
             onClick={() => setTab(item.key)}
@@ -166,6 +186,17 @@ export const DistrictWorkspace: React.FC = () => {
         ))}
       </div>
 
+      {tab === 'map' ? (
+        <ResponseDesk key={user?.id} district onGrid={id => {setHighlight(id); setTab('grid')}}/>
+      ) : loading ? (
+        <div role="status" className="p-4 text-sm text-slate-600">Loading district data...</div>
+      ) : error ? (
+        <div role="alert" className="flex items-center gap-3 p-4 text-sm text-rose-700">
+          {error}
+          <Button size="sm" onClick={() => setRetry(n => n + 1)}>Retry</Button>
+        </div>
+      ) : (
+      <>
       {/* District Strength Grid */}
       {tab === 'grid' && (
         <div className="space-y-4">
@@ -174,7 +205,7 @@ export const DistrictWorkspace: React.FC = () => {
             <StatTile label="Actual" value={totals.actual} />
             <StatTile label="Vacant" value={totals.vacant} tone={totals.vacant > 5 ? 'danger' : 'warning'} />
             <StatTile label="Available" value={totals.available} tone="success" />
-            <StatTile label="Deployed" value={totals.deployed} />
+            <StatTile label="Deployed" value={stations.some(s => s.deployed == null) ? 'N/A' : totals.deployed} />
           </div>
           <Card title={t('district.strengthGridTitle')} bodyClassName="p-0">
             <div className="overflow-x-auto">
@@ -194,7 +225,7 @@ export const DistrictWorkspace: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-slate-100 tabular-nums">
                   {stations.map((s) => (
-                    <tr key={s.station_id} className="hover:bg-slate-50">
+                    <tr key={s.station_id} className={highlight === s.station_id ? "bg-sky-100" : "hover:bg-slate-50"}>
                       <td className="py-2.5 px-3 font-bold text-navy-900">
                         {lang === 'kn' ? s.name_kn : s.name_en}
                         <span className="ml-1.5 text-[10px] font-mono font-normal text-slate-400">
@@ -208,7 +239,7 @@ export const DistrictWorkspace: React.FC = () => {
                         {s.vacant}
                       </td>
                       <td className="py-2.5 px-3 text-right text-emerald-700 font-semibold">{s.available}</td>
-                      <td className="py-2.5 px-3 text-right">{s.deployed}</td>
+                      <td className="py-2.5 px-3 text-right">{s.deployed ?? 'N/A'}</td>
                       <td className="py-2.5 px-3">
                         <GiniIndicator value={s.gini} />
                       </td>
@@ -237,7 +268,7 @@ export const DistrictWorkspace: React.FC = () => {
             <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200">
               <tr>
                 <th className="py-2.5 px-3">Station</th>
-                <th className="py-2.5 px-3">Rank</th>
+                <th className="py-2.5 px-3">Duty / Rank</th>
                 <th className="py-2.5 px-3">Block</th>
                 <th className="py-2.5 px-3 text-right">Required</th>
                 <th className="py-2.5 px-3 text-right">Eligible</th>
@@ -254,7 +285,7 @@ export const DistrictWorkspace: React.FC = () => {
                   </td>
                   <td className="py-2.5 px-3 font-mono text-[11px]">{sh.block}</td>
                   <td className="py-2.5 px-3 text-right">{sh.required}</td>
-                  <td className="py-2.5 px-3 text-right">{sh.eligible}</td>
+                  <td className="py-2.5 px-3 text-right">{sh.eligible ?? 'N/A'}</td>
                   <td className="py-2.5 px-3 text-right font-bold text-rose-700">−{sh.deficit}</td>
                   <td className="py-2.5 px-3 text-slate-700">{sh.dominant_cause}</td>
                 </tr>
@@ -531,7 +562,7 @@ export const DistrictWorkspace: React.FC = () => {
       )}
 
       {/* Audit Log & SHA-256 Chain Verify */}
-      {tab === 'audit' && (
+      {tab === 'audit' && canAudit && (
         <Card
           title={t('district.auditTitle')}
           subtitle="UPDATE/DELETE/TRUNCATE revoked and trigger-blocked. Verify full cryptographic hash chain below."
@@ -601,6 +632,8 @@ export const DistrictWorkspace: React.FC = () => {
             </table>
           </div>
         </Card>
+      )}
+      </>
       )}
     </div>
   );

@@ -254,7 +254,9 @@ async def seed_database(db: AsyncSession, *, reset: bool = False) -> Dict[str, A
     rng = random.Random(2026)
 
     if reset:
+        from backend.app.models.incidents import Incident, IncidentEvent
         for model in [
+            IncidentEvent, Incident,
             ReportJob, Broadcast, Notification, HarvestDraw, BandobastEvent,
             DominoPlan, StrainLedger, DriftFlag, DayStatus, Override, Approval,
             UnfilledSlot, Assignment, RosterSlot, RosterVersion, Roster,
@@ -324,6 +326,7 @@ async def seed_database(db: AsyncSession, *, reset: bool = False) -> Dict[str, A
         code=vb_info["code"],
         name_en=vb_info["name_en"],
         name_kn=vb_info["name_kn"],
+        latitude=vb_info["demo_point"][0], longitude=vb_info["demo_point"][1], location_source="synthetic",
         rule_config_json=default_rule_config_dict(),
         rule_config_version=1,
     )
@@ -510,6 +513,7 @@ async def seed_database(db: AsyncSession, *, reset: bool = False) -> Dict[str, A
             code=s_cfg["code"],
             name_en=s_cfg["name_en"],
             name_kn=s_cfg["name_kn"],
+            latitude=s_cfg["demo_point"][0], longitude=s_cfg["demo_point"][1], location_source="synthetic",
             rule_config_json=default_rule_config_dict(),
             rule_config_version=1,
         )
@@ -751,6 +755,20 @@ async def seed_database(db: AsyncSession, *, reset: bool = False) -> Dict[str, A
     )
     await db.commit()
     return {"skipped": False, "stations": summary_counts, "users": [a[0] for a in accounts]}
+
+
+async def fill_demo_locations(db: AsyncSession) -> None:
+    """Fill only missing points in an existing synthetic district."""
+    vb = yaml.safe_load((SEED_DIR / "vinobanagar_p6.yaml").read_text(encoding="utf-8"))["station"]
+    others = yaml.safe_load((SEED_DIR / "stations.yaml").read_text(encoding="utf-8"))["stations"]
+    fixtures = {s["code"]: s for s in [vb, *others]}
+    for station in await db.scalars(select(Station).where(Station.latitude.is_(None),
+                                                        Station.longitude.is_(None),
+                                                        Station.location_source.is_(None))):
+        fixture = fixtures.get(station.code)
+        if fixture and fixture["name_en"] == station.name_en:
+            station.latitude, station.longitude = fixture["demo_point"]
+            station.location_source = "synthetic"
 
 
 async def _main() -> None:

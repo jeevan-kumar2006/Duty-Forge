@@ -17,6 +17,7 @@ venv/
 *.sqlite-shm
 .env
 infra/.env
+frontend/.env.local
 infra/certs/
 
 # Node / Frontend
@@ -30,3 +31,8 @@ frontend/.vite/
 Thumbs.db
 .vscode/
 .idea/
+
+*.db
+*.db-shm
+*.db-wal
+backend/reports_out/

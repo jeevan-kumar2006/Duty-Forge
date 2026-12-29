@@ -5,7 +5,8 @@ from datetime import date
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import select, func
+from ...models.incidents import Incident, ACTIVE
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from engine import REGULAR_RANKS
@@ -19,7 +20,7 @@ from ...core.rbac import (
     require_roles,
 )
 from ...models.dynamic import DriftFlag, Roster, RosterSlot, StatusPeriod, UnfilledSlot
-from ...models.static import DutyTemplate, Personnel, Station, StationSanction
+from ...models.static import DutyTemplate, Personnel, Station, StationSanction, Subdivision
 from ...services.forensics import (
     compute_burden,
     compute_reason_clusters,
@@ -35,13 +36,21 @@ async def get_district_dashboard(
     db: AsyncSession = Depends(get_db),
 ):
     allowed = allowed_station_ids(user)
-    st_q = select(Station).order_by(Station.id.asc())
+    st_q = select(Station, Subdivision.name_en).join(Subdivision).order_by(Station.id.asc())
     if allowed is not None:
         if not allowed:
             return {"stations": [], "totals": {}, "shortage_ranking": []}
         st_q = st_q.where(Station.id.in_(allowed))
-    stations = list((await db.execute(st_q)).scalars().all())
-    st_ids = [s.id for s in stations]
+    stations = (await db.execute(st_q)).all()
+    st_ids = [st.id for st, _ in stations]
+    can_map = user.role in ("SP", "DYSP")
+    counts = dict((await db.execute(
+        select(Incident.station_id, func.count()).where(
+            Incident.station_id.in_(st_ids), Incident.status.in_(ACTIVE)
+        ).group_by(Incident.station_id)
+    )).all()) if can_map else {}
+    equity = await compute_station_gini(db, station_ids=set(st_ids))
+    gini = {row["station_id"]: row["gini"] for row in equity["stations"]}
 
     sanc_rows = (
         await db.execute(select(StationSanction).where(StationSanction.station_id.in_(st_ids)))
@@ -66,7 +75,7 @@ async def get_district_dashboard(
     tot_sanc = 0
     tot_act = 0
     tot_vac = 0
-    for st in stations:
+    for st, subdivision_name in stations:
         sanc_map = {r: 0 for r in REGULAR_RANKS}
         for sr in sanc_rows:
             if sr.station_id == st.id:
@@ -96,10 +105,14 @@ async def get_district_dashboard(
         grid.append(
             {
                 "station_id": st.id,
+                **(dict(latitude=st.latitude, longitude=st.longitude, location_source=st.location_source,
+                        open_incident_count=counts.get(st.id, 0)) if can_map else {}),
                 "code": st.code,
                 "name_en": st.name_en,
                 "name_kn": st.name_kn,
                 "subdivision_id": st.subdivision_id,
+                "subdivision_name": subdivision_name,
+                "gini": gini[st.id],
                 "by_rank": {
                     r: {"sanctioned": sanc_map[r], "actual": act_map[r], "vacant": vac_map[r]}
                     for r in REGULAR_RANKS

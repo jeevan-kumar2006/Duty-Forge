@@ -1,5 +1,6 @@
 """ORM model exports."""
 from .base import Base
+from .incidents import Incident, IncidentEvent
 from .static import (
     District,
     Subdivision,

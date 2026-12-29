@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import logging
+import asyncio
+from contextlib import suppress
+from sqlalchemy import inspect
 import sys
 from contextlib import asynccontextmanager
 
@@ -11,6 +14,7 @@ from sqlalchemy import func, select
 
 from .api.v1 import (
     auth,
+    incidents,
     district_forensics,
     domino_simulate,
     leave,
@@ -23,7 +27,7 @@ from .api.v1 import (
 )
 from .core.config import REPO_ROOT, settings
 from .core.db import SessionLocal, engine
-from .models import AppUser, Base, Station
+from .models import AppUser, Base, Station, AuditLog
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -34,6 +38,11 @@ async def lifespan(_app: FastAPI):
     if settings.is_sqlite:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            # Older local installs use create_all rather than Alembic.
+            columns = await conn.run_sync(lambda sync: {c["name"] for c in inspect(sync).get_columns("station")})
+            for name, kind in (("latitude", "FLOAT"), ("longitude", "FLOAT"), ("location_source", "VARCHAR(16)")):
+                if name not in columns:
+                    await conn.exec_driver_sql(f"ALTER TABLE station ADD COLUMN {name} {kind}")
 
         async with SessionLocal() as session:
             user_count = (await session.execute(select(func.count(AppUser.id)))).scalar_one()
@@ -50,12 +59,30 @@ async def lifespan(_app: FastAPI):
                     res.get("users", []),
                 )
             else:
+                # An earlier migration may already have added the columns but left them empty.
+                if (settings.environment == "development"
+                        and await session.scalar(select(Station.id).where(
+                            Station.latitude.is_(None), Station.longitude.is_(None),
+                            Station.location_source.is_(None)).limit(1))
+                        and await session.scalar(select(AuditLog.id).where(
+                            AuditLog.action == "SEED_INITIALIZE", AuditLog.entity_id == "district:shivamogga"))):
+                    if str(REPO_ROOT) not in sys.path:
+                        sys.path.insert(0, str(REPO_ROOT))
+                    from seed.generator import fill_demo_locations
+                    await fill_demo_locations(session)
+                    await session.commit()
                 logger.info(
                     "Duty Forge SQLite ready (%s): %d users present",
                     settings.database_url,
                     user_count,
                 )
-    yield
+    task = asyncio.create_task(incidents.worker())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 def create_app() -> FastAPI:
@@ -77,6 +104,7 @@ def create_app() -> FastAPI:
     )
 
     prefix = settings.api_prefix
+    app.include_router(incidents.router, prefix=prefix)
     app.include_router(auth.router, prefix=prefix)
     app.include_router(personnel.router, prefix=prefix)
     app.include_router(personnel.me_router, prefix=prefix)

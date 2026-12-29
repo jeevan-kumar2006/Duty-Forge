@@ -1,5 +1,6 @@
 """Domino (2-hop augmenting path), Simulate (shockwave/harvest), and Bandobast endpoints."""
 from __future__ import annotations
+from ...services.dispatch import guard_roster
 
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -141,6 +142,7 @@ async def commit_domino_plan(
                 oa.voided = True
         if to_key and to_key in slot_by_key:
             new_slot = slot_by_key[to_key]
+            await guard_roster(db, oid, new_slot.during_start, new_slot.during_end)
             db.add(
                 Assignment(
                     slot_id=new_slot.id,

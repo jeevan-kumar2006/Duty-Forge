@@ -69,3 +69,21 @@ async def test_tunga_nagar_forensics_anomaly_seeded(client: AsyncClient):
     clusters = (await client.get("/api/v1/forensics/reason-clusters?days=60", headers=headers)).json()
     assert clusters["total_overrides"] >= 11
     assert clusters["vague_ratio"] > 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("username", "count"), [("sp", 4), ("dysp", 3)])
+async def test_district_grid_scope_and_metrics(client: AsyncClient, username, count):
+    auth = await login_as(client, username)
+    headers = {"Authorization": auth["Authorization"]}
+    response = await client.get("/api/v1/dashboard/district", headers=headers)
+    assert response.status_code == 200
+    dashboard = response.json()
+    stations = dashboard["stations"]
+    assert len(stations) == count
+    assert all(s["subdivision_name"] and 0 <= s["gini"] <= 1 for s in stations)
+    for key in ("sanctioned", "actual", "vacant"):
+        assert sum(s[f"{key}_total"] for s in stations) == dashboard["totals"][key]
+    if username == "dysp":
+        assert len({s["subdivision_id"] for s in stations}) == 1
+        assert (await client.get("/api/v1/audit", headers=headers)).status_code == 403

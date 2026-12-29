@@ -457,6 +457,10 @@ export interface DominoPlan {
 }
 
 export interface DistrictStationSummary {
+  latitude?: number | null;
+  longitude?: number | null;
+  location_source?: string | null;
+  open_incident_count?: number;
   station_id: number;
   code: string;
   name_en: string;
@@ -467,20 +471,20 @@ export interface DistrictStationSummary {
   actual: number;
   vacant: number;
   available: number;
-  deployed: number;
+  deployed: number | null;
   deficit: number;
   gini: number;
   open_drifts: number;
-  by_rank: RankStrength[];
+  by_rank: Pick<RankStrength, 'rank' | 'sanctioned' | 'actual' | 'vacant'>[];
 }
 
 export interface ShortageRow {
   station_id: number;
   station_name: string;
-  rank: Rank;
+  rank: string;
   block: string;
   required: number;
-  eligible: number;
+  eligible: number | null;
   deficit: number;
   dominant_cause: string;
 }
@@ -523,7 +527,7 @@ export interface ForensicBurdenPoint {
 
 export interface ReasonCluster {
   cluster_id: number;
-  label: 'VAGUE' | 'OPERATIONAL' | 'MEDICAL' | 'ADMINISTRATIVE';
+  label: 'VAGUE' | 'SPECIFIC' | 'OPERATIONAL' | 'MEDICAL' | 'ADMINISTRATIVE';
   count: number;
   share_pct: number;
   vague_score: number;
@@ -532,8 +536,8 @@ export interface ReasonCluster {
 
 export interface ForensicFlag {
   id: string;
-  severity: 'HIGH' | 'MEDIUM' | 'LOW';
-  kind: 'BURDEN_OUTLIER' | 'CONCENTRATION' | 'VAGUE_REASONS' | 'GINI_ALERT';
+  severity?: 'HIGH' | 'MEDIUM' | 'LOW';
+  kind: string;
   station_name: string;
   summary: string;
   detail: string;
@@ -577,7 +581,7 @@ export interface AuditVerifyResult {
 
 export interface NotificationItem {
   id: string;
-  kind: 'ROSTER_PUBLISHED' | 'DUTY_CHANGED' | 'DOMINO_ALERT' | 'SHORTAGE' | 'APPROVAL' | 'REMINDER';
+  kind: 'ROSTER_PUBLISHED' | 'DUTY_CHANGED' | 'DOMINO_ALERT' | 'SHORTAGE' | 'APPROVAL' | 'REMINDER' | `INCIDENT_${string}`;
   title: string;
   body: string;
   created_at: string;
