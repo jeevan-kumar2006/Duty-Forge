@@ -12,6 +12,7 @@ from .conservation import bucket_for_status, check_conservation
 from .explain import build_assign_explain, build_unfilled_funnel
 from .narrator import build_proposal_evaluations
 from .fairness import ScoredCandidate, gini, score_candidates
+from .rotation import order_by_rotation
 from .gates import check_gates, first_failing_gate
 from .pairing import (
     get_composition,
@@ -359,7 +360,7 @@ def _pass0_hard_block(
         # Check out-station transit buffer (G10) covering whole block
         transit_blocked = False
         for sp in o.statuses:
-            if sp.out_station and sp.status in ("SPL_DUTY", "TRAINING", "OOD") and sp.end <= blk.start:
+            if sp.out_station and sp.status in ("SPL_DUTY", "TRAINING", "OOD", "OUT_OF_DISTRICT") and sp.end <= blk.start:
                 buf_h = snap.cfg.transit_buffer_hours(sp.location)
                 if (blk.start - sp.end).total_seconds() / 3600.0 < buf_h - 1e-9:
                     transit_blocked = True
@@ -624,7 +625,12 @@ def generate(snap: StationSnapshot, *, include_evaluations: bool = False) -> Ros
                     )
                 )
                 continue
-            ranked = score_candidates(elig, slot, cfg, state=state)
+            scored = score_candidates(elig, slot, cfg, state=state)
+            if snap.rotation_queues.get(slot.tpl_code):
+                by_id = {sc.officer.id: sc for sc in scored}
+                ranked = [by_id[o.id] for o in order_by_rotation(elig, slot, snap, state) if o.id in by_id]
+            else:
+                ranked = scored
             _commit_solo_assign(
                 slot,
                 blk,

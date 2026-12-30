@@ -210,8 +210,14 @@ function normalizeBoard(raw: Record<string, unknown>): StationBoard {
   }));
   const awayGroups = groupByTplOrRank(raw.away_and_night_status, (o) => {
     const stCode = String(o.status ?? 'AWAY');
+    if (stCode === 'OUT_OF_DISTRICT') {
+      return { key: 'st-OUT_OF_DISTRICT', label_en: 'Out-of-District Duty', label_kn: 'ಜಿಲ್ಲಾ ಹೊರಗಿನ ಕರ್ತವ್ಯ' };
+    }
     return { key: `st-${stCode}`, label_en: stCode.replace(/_/g, ' '), label_kn: stCode.replace(/_/g, ' ') };
   });
+  if (!awayGroups.some((g) => g.label_en === 'Out-of-District Duty')) {
+    awayGroups.push({ label_en: 'Out-of-District Duty', label_kn: 'ಜಿಲ್ಲಾ ಹೊರಗಿನ ಕರ್ತವ್ಯ', chips: [] });
+  }
 
   const dayGroups = groupByTplOrRank(raw.day_duty, (o) => ({
     key: String(o.tpl_code ?? 'DAY'),
@@ -2318,6 +2324,98 @@ export const api = {
         };
         return { ok: true };
       },
+    );
+  },
+
+  // Live Rotation Simulator, Capacity Weekly Offs, & Out-of-District Deployments
+  async planWeeklyOffs(payload: {
+    station_id: number;
+    start_date: string;
+    days?: number;
+    officer_ids?: string[];
+    target_rank?: string;
+    min_reserve_floor?: number;
+  }) {
+    return rawRequest<any>('/rotation/weekly-off/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async runLiveSimulator(payload: {
+    station_id: number;
+    start_date: string;
+    days?: number;
+    scenario_label?: string;
+    disruptions: {
+      kind: 'LEAVE' | 'ABSENCE' | 'WEEKLY_OFF' | 'EMERGENCY' | 'OUT_OF_DISTRICT';
+      officer_id: string;
+      start_date: string;
+      end_date?: string;
+      destination?: string;
+      reason?: string;
+      travel_hours?: number;
+      recovery_hours?: number;
+    }[];
+    weekly_off_officer_ids?: string[];
+  }) {
+    return rawRequest<any>('/rotation/simulate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async applySimulatedRecovery(payload: {
+    station_id: number;
+    roster_id?: number;
+    moves: {
+      slot_key: string;
+      removed_officer_id: string;
+      replacement_officer_id: string;
+      reason: string;
+    }[];
+    note?: string;
+  }) {
+    return rawRequest<{ ok: boolean; roster_id: number; version: number; applied_moves: number }>(
+      '/rotation/simulate/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async runJudgesDemoScenario() {
+    return rawRequest<any>('/rotation/demo-scenario', { method: 'POST' });
+  },
+
+  async getOutOfDistrictDeployments(stationId?: number) {
+    const qs = stationId ? `?station_id=${stationId}` : '';
+    return rawRequest<any[]>(`/deployments/out-of-district${qs}`);
+  },
+
+  async createOutOfDistrictDeployment(payload: {
+    station_id: number;
+    personnel_id: string;
+    kind: 'SCHEDULED' | 'EMERGENCY';
+    destination: string;
+    authority: string;
+    purpose?: string;
+    depart_at: string;
+    return_at: string;
+    travel_hours: number;
+    recovery_hours: number;
+  }) {
+    return rawRequest<any>('/deployments/out-of-district', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async markOutOfDistrictReturned(depId: number) {
+    return rawRequest<{ ok: boolean; id: number; status: string }>(
+      `/deployments/out-of-district/${depId}/return`,
+      { method: 'POST' },
     );
   },
 

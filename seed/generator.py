@@ -225,7 +225,7 @@ DUTY_TEMPLATES: List[Dict[str, Any]] = [
         "allowed_ranks": ["HC", "PC"], "skill_req": ["COMPUTER"], "priority": 88,
     },
     {
-        "code": "LO_ASST", "name_en": "L&O Assistant", "name_kn": "ಕಾನೂನು ಸುವ್ಯವಸ್ಥೆ ಸಹಾಯಕ",
+        "code": "LO_ASST", "name_en": "I&O Assistant", "name_kn": "ತನಿಖೆ ಮತ್ತು ಸುವ್ಯವಸ್ಥೆ ಸಹಾಯಕ",
         "category": "STATION", "criticality": "PINNED",
         "start_t": time(9, 0), "end_t": time(18, 0), "is_night": False, "strain_su": 0.8,
         "allowed_ranks": ["HC", "PC"], "skill_req": ["LO"], "priority": 85,

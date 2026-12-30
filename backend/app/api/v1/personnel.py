@@ -55,22 +55,23 @@ async def get_my_duties(
     first_day = start_date or datetime.now(IST).date()
     start = datetime.combine(first_day, datetime.min.time(), tzinfo=IST).astimezone(timezone.utc)
     end = start + timedelta(days=days)
-    as_rows = (
-        await db.execute(
-            select(Assignment, RosterSlot, Roster)
-            .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
-            .join(Roster, Roster.id == RosterSlot.roster_id)
-            .where(
-                Assignment.personnel_id == user.personnel_id,
-                Assignment.voided.is_(False),
-                Roster.state == "PUBLISHED",
-                Assignment.during_end > start,
-                Assignment.during_start < end,
-            )
-            .order_by(Assignment.during_start.asc())
-
+    q = (
+        select(Assignment, RosterSlot, Roster)
+        .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+        .join(Roster, Roster.id == RosterSlot.roster_id)
+        .where(
+            Assignment.personnel_id == user.personnel_id,
+            Assignment.voided.is_(False),
+            Roster.state == "PUBLISHED",
+            Assignment.during_end > start,
         )
-    ).all()
+        .order_by(Assignment.during_start.asc())
+    )
+    if start_date is not None:
+        q = q.where(Assignment.during_start < end)
+    else:
+        q = q.limit(days * 2)
+    as_rows = (await db.execute(q)).all()
 
     duties: List[Dict[str, Any]] = []
     for a, rs, r in as_rows:
@@ -87,8 +88,8 @@ async def get_my_duties(
             )
         ).scalars().first()
         # SQLite drops the UTC offset from stored timestamps.
-        st_dt = (a.during_start if a.during_start.tzinfo else a.during_start.replace(tzinfo=timezone.utc)).astimezone(ist)
-        en_dt = (a.during_end if a.during_end.tzinfo else a.during_end.replace(tzinfo=timezone.utc)).astimezone(ist)
+        st_dt = (a.during_start if a.during_start.tzinfo else a.during_start.replace(tzinfo=timezone.utc)).astimezone(IST)
+        en_dt = (a.during_end if a.during_end.tzinfo else a.during_end.replace(tzinfo=timezone.utc)).astimezone(IST)
         window_str = (
             f"{st_dt.strftime('%H:%M')}-{en_dt.strftime('%H:%M')}"
             if (st_dt and en_dt)

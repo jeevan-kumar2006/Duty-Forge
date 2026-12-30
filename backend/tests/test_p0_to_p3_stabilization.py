@@ -216,7 +216,8 @@ async def test_reports_r4_includes_attendance_and_date_filters(client):
 
 
 @pytest.mark.asyncio
-async def test_notifications_states_and_sms_outbox(client, db_session):
+async def test_notifications_states_and_sms_outbox(client, db_session, monkeypatch):
+    monkeypatch.setenv("SMS_PROVIDER", "simulated")
     sho_hdr = await _login(client, "sho")
 
     # Test SMS idempotency, EN/KN template rendering, cancellation, and simulated dispatch

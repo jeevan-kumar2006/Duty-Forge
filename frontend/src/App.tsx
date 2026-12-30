@@ -244,7 +244,7 @@ const AuthenticatedApp: React.FC = () => {
             />
           )}
           {activeWorkspace === 'district' && <DistrictWorkspace />}
-          {activeWorkspace === 'me' && <MyDutyWorkspace notifications={inbox} onMarkRead={handleMarkRead} />}
+          {activeWorkspace === 'me' && <MyDutyWorkspace />}
           {activeWorkspace === 'board' && sharedBoard && (
             <BalabalaBoard board={sharedBoard} onDateChange={setBoardDate} />
           )}

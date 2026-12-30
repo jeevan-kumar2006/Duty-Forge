@@ -18,6 +18,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -485,3 +486,47 @@ class ReportJob(Base):
     by_user: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="COMPLETED")
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+
+
+class RotationQueueState(Base):
+    """Persistent deterministic rotation queue per station, duty template, and officer."""
+
+    __tablename__ = "rotation_queue_state"
+    __table_args__ = (
+        UniqueConstraint("station_id", "duty_code", "personnel_id", name="uq_rotation_queue_officer"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    station_id: Mapped[int] = mapped_column(ForeignKey("station.id", ondelete="CASCADE"), nullable=False, index=True)
+    duty_code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    personnel_id: Mapped[str] = mapped_column(ForeignKey("personnel.id", ondelete="CASCADE"), nullable=False, index=True)
+    rank: Mapped[str] = mapped_column(String(8), nullable=False)
+    queue_pos: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completed_turns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_turns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deferred_offs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_served_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+
+
+class OutOfDistrictDeployment(Base):
+    """Scheduled or emergency out-of-district deployment with travel, recovery, and home-station protection."""
+
+    __tablename__ = "out_of_district_deployment"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    station_id: Mapped[int] = mapped_column(ForeignKey("station.id", ondelete="CASCADE"), nullable=False, index=True)
+    personnel_id: Mapped[str] = mapped_column(ForeignKey("personnel.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="SCHEDULED")  # SCHEDULED | EMERGENCY
+    destination: Mapped[str] = mapped_column(String(200), nullable=False)
+    authority: Mapped[str] = mapped_column(String(160), nullable=False)
+    purpose: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    depart_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    return_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    travel_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
+    recovery_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=12)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="ACTIVE")  # PLANNED | ACTIVE | COMPLETED | CANCELLED
+    status_period_id: Mapped[Optional[int]] = mapped_column(ForeignKey("status_period.id", ondelete="SET NULL"), nullable=True)
+    returned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)

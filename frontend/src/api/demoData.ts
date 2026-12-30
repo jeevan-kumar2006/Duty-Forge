@@ -573,7 +573,7 @@ export const DEMO_PINS: ContinuityPin[] = [
   { station_id: 1, post_code: 'SW_ASW', post_label: 'Asst. Station Writer (ASW)', personnel_id: 'p-pc-1266', officer_label: 'PC-1266 Vinay Acharya', role: 'UNDERSTUDY', ord: 2 },
   { station_id: 1, post_code: 'SB', post_label: 'Special Branch (SB)', personnel_id: 'p-hc-472', officer_label: 'CHC-472 Ganesh Bhat', role: 'ANCHOR', ord: 1 },
   { station_id: 1, post_code: 'COMPUTER', post_label: 'Computer / CCTNS', personnel_id: 'p-whc-31', officer_label: 'WHC-31 Shruthi Kulkarni', role: 'ANCHOR', ord: 1 },
-  { station_id: 1, post_code: 'LO_ASST', post_label: 'Law & Order Asst', personnel_id: 'p-hc-120', officer_label: 'CHC-120 Mahesh Naik', role: 'ANCHOR', ord: 1 },
+  { station_id: 1, post_code: 'LO_ASST', post_label: 'I&O Assistant', personnel_id: 'p-hc-120', officer_label: 'CHC-120 Mahesh Naik', role: 'ANCHOR', ord: 1 },
 ];
 
 const WEEK_DATES = [

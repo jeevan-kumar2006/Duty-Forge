@@ -11,10 +11,13 @@ from . import (
     narrator,
     pairing,
     passes,
+    rotation,
     rules,
     shockwave,
+    simulator,
     strain,
     types,
+    weekly_off,
 )
 from .bitsets import BitsetIndex, build_bitset_index
 from .conservation import STATUS_TO_BUCKET, bucket_for_status, check_conservation, detect_drifts
@@ -45,9 +48,12 @@ from .pairing import (
     validate_pair,
 )
 from .passes import EngineState, compute_snapshot_hash, generate, replacements
+from .rotation import operational_reason_label, order_by_rotation, order_replacements_by_workload
 from .rules import RuleConfig
 from .shockwave import shockwave as run_shockwave
+from .simulator import run_acceptance_demo_suite, simulate_rotation_disruption
 from .strain import burden_delta, decay_strain, effective_su, slot_strain_su
+from .weekly_off import plan_capacity_aware_weekly_offs
 from .types import (
     ALL_BUCKETS,
     Assign,
@@ -80,13 +86,20 @@ from .types import (
     REGULAR_RANKS,
     RosterMetrics,
     RosterProposal,
+    RotationEntry,
     ShockReport,
+    SimulationDisruption,
+    SimulationMove,
+    SimulationResult,
+    SimulationTimelineStep,
     SlotOfficerEvaluation,
     SlotSpec,
     StationSnapshot,
     StatusDelta,
     StatusSpan,
     Unfilled,
+    WeeklyOffDayPlan,
+    WeeklyOffPlan,
 )
 
 __all__ = [

@@ -22,6 +22,7 @@ from .api.v1 import (
     personnel,
     reports_notify_audit,
     rosters,
+    rotation_ops,
     stations,
     status_rollcall,
     templates,
@@ -148,6 +149,7 @@ def create_app() -> FastAPI:
     app.include_router(leave.router, prefix=prefix)
     app.include_router(templates.router, prefix=prefix)
     app.include_router(rosters.router, prefix=prefix)
+    app.include_router(rotation_ops.router, prefix=prefix)
     app.include_router(domino_simulate.router, prefix=prefix)
     app.include_router(district_forensics.router, prefix=prefix)
     app.include_router(reports_notify_audit.router, prefix=prefix)

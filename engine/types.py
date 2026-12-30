@@ -23,6 +23,7 @@ NON_AVAILABLE_STATUSES: frozenset[str] = frozenset(
         "ABSENT",
         "TRAINING",
         "OOD",
+        "OUT_OF_DISTRICT",
         "SPL_DUTY",
     }
 )
@@ -221,6 +222,7 @@ class StationSnapshot:
     rollcall_ids: frozenset[str] | None = None
     holidays: frozenset[str] = frozenset()  # ISO date strings YYYY-MM-DD
     station_name: str = ""
+    rotation_queues: Mapping[str, tuple[Any, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.blocks, tuple):
@@ -233,6 +235,7 @@ class StationSnapshot:
             object.__setattr__(self, "rollcall_ids", frozenset(self.rollcall_ids))
         if not isinstance(self.holidays, frozenset):
             object.__setattr__(self, "holidays", frozenset(self.holidays))
+        object.__setattr__(self, "rotation_queues", _freeze_mapping(self.rotation_queues))
 
 
 @dataclass(frozen=True)
@@ -527,3 +530,112 @@ class HarvestPlan:
         object.__setattr__(self, "unmet", _freeze_mapping(self.unmet))
         object.__setattr__(self, "unmet_reasons", _freeze_mapping(self.unmet_reasons))
         object.__setattr__(self, "skeleton_proof", _freeze_mapping(self.skeleton_proof))
+
+
+@dataclass(frozen=True)
+class RotationEntry:
+    """Persistent deterministic rotation queue position for one officer on one duty queue."""
+
+    officer_id: str
+    duty_code: str
+    rank: str
+    queue_pos: int = 0
+    completed_turns: int = 0
+    skipped_turns: int = 0
+    deferred_offs: int = 0
+    last_served_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class WeeklyOffDayPlan:
+    """Capacity-aware weekly off allocation for a single calendar date."""
+
+    date_iso: str
+    eligible_pool: int
+    mandatory_required: int
+    relief_capacity: int
+    granted_officer_ids: tuple[str, ...]
+    granted_labels: tuple[str, ...]
+    remaining_slack: int
+    safe: bool
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class WeeklyOffPlan:
+    """Multi-day staggered weekly-off plan (e.g. 2+2+1 across feasible days)."""
+
+    ok: bool
+    pattern: str  # e.g. "2+2+1"
+    requested_count: int
+    granted_count: int
+    deferred_officer_ids: tuple[str, ...]
+    escalated_reasons: tuple[str, ...]
+    days: tuple[WeeklyOffDayPlan, ...]
+    unsafe_blocked: bool = False
+    summary: str = ""
+
+
+@dataclass(frozen=True)
+class SimulationDisruption:
+    """One hypothetical disruption fed into the Live Rotation Simulator."""
+
+    kind: str  # LEAVE | ABSENCE | WEEKLY_OFF | EMERGENCY | OUT_OF_DISTRICT
+    officer_id: str
+    start: datetime
+    end: datetime
+    destination: str = ""
+    reason: str = ""
+    travel_hours: int = 0
+    recovery_hours: int = 0
+
+
+@dataclass(frozen=True)
+class SimulationMove:
+    """Single replacement or preservation decision in a simulated recovery chain."""
+
+    slot_id: str
+    tpl_code: str
+    date_iso: str
+    removed_officer_id: str
+    removed_label: str
+    replacement_officer_id: str | None
+    replacement_label: str | None
+    action: str  # REPLACE_FROM_RESERVE | CHAIN_REALLOCATE | UNCOVERED_ESCALATE
+    reason_plain: str
+    workload_su: float = 0.0
+    hops: int = 1
+
+
+@dataclass(frozen=True)
+class SimulationTimelineStep:
+    """One animated stage in the Live Rotation Simulator timeline."""
+
+    stage: str  # ORIGINAL | DISRUPTION | AFFECTED_POSTS | REPLACEMENT_CHAIN | RESTORED
+    title: str
+    detail: str
+    affected_officer_ids: tuple[str, ...] = ()
+    affected_slot_ids: tuple[str, ...] = ()
+    tone: str = "info"  # info | warning | danger | success
+
+
+@dataclass(frozen=True)
+class SimulationResult:
+    """Complete before/after operational digital-twin simulation output."""
+
+    ok: bool
+    scenario_label: str
+    preserved_assignments: int
+    changed_assignments: int
+    uncovered_slots: int
+    strength_before: Mapping[str, int]
+    strength_after: Mapping[str, int]
+    moves: tuple[SimulationMove, ...]
+    timeline: tuple[SimulationTimelineStep, ...]
+    recovery_options: tuple[str, ...]
+    weekly_off_plan: WeeklyOffPlan | None = None
+    elapsed_ms: float = 0.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "strength_before", _freeze_mapping(self.strength_before))
+        object.__setattr__(self, "strength_after", _freeze_mapping(self.strength_after))

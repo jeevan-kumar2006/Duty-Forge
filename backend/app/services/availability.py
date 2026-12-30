@@ -86,7 +86,7 @@ class StationAvailability:
 LEAVE_STATUSES = frozenset({"W_OFF", "CL", "EL", "C_OFF", "COM_LEAVE"})
 TRAINING_STATUSES = frozenset({"TRAINING"})
 REST_STATUSES = frozenset({"POST_NIGHT_REST"})
-AWAY_STATUSES = frozenset({"OOD", "SPL_DUTY", "DUE_FROM_LEAVE"})
+AWAY_STATUSES = frozenset({"OOD", "OUT_OF_DISTRICT", "SPL_DUTY", "DUE_FROM_LEAVE"})
 ABSENT_STATUSES = frozenset({"ABSENT"})
 
 

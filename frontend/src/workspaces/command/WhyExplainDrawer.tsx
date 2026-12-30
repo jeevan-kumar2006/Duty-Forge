@@ -24,6 +24,7 @@ export const WhyExplainDrawer: React.FC<WhyExplainDrawerProps> = ({
   const [slotEvals, setSlotEvals] = useState<SlotExplanationsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState('');
+  const [showTech, setShowTech] = useState(false);
 
   useEffect(() => {
     if (!assignment || !rosterId) {
@@ -107,10 +108,27 @@ export const WhyExplainDrawer: React.FC<WhyExplainDrawerProps> = ({
                   </div>
                 )}
               </div>
-              <div className="text-right tabular-nums">
-                <div className="text-[10px] uppercase text-slate-600">Score</div>
-                <div className="text-xl font-bold text-emerald-700">
-                  {assignment.explain.score.toFixed(2)}
+              <Badge tone="success">
+                {assignment.pinned
+                  ? 'Fixed specialist post'
+                  : assignment.source === 'OVERRIDE'
+                    ? 'SHO authorized replacement'
+                    : 'Regular rotation'}
+              </Badge>
+            </div>
+            <div className="grid grid-cols-3 gap-2 rounded-lg bg-white/80 border border-emerald-200 px-2.5 py-2 text-[11px]">
+              <div>
+                <div className="text-slate-500">Where</div>
+                <div className="font-semibold text-navy-900 truncate">{assignment.tpl_name}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">When</div>
+                <div className="font-semibold text-navy-900 tabular-nums">{assignment.date} ({assignment.shift})</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Why</div>
+                <div className="font-semibold text-emerald-800">
+                  {assignment.pinned ? 'Continuity anchor' : assignment.source === 'OVERRIDE' ? 'Manual override' : 'Next in rotation'}
                 </div>
               </div>
             </div>
@@ -119,6 +137,20 @@ export const WhyExplainDrawer: React.FC<WhyExplainDrawerProps> = ({
                 {kn ? selectedList[0].primary_reason_kn : selectedList[0].primary_reason_en}
               </p>
             )}
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowTech((v) => !v)}
+                className="text-[11px] font-semibold text-navy-800 hover:underline"
+              >
+                {showTech ? 'Hide technical fairness details' : 'Show technical fairness details'}
+              </button>
+              {showTech && (
+                <div className="mt-1.5 text-[11px] text-slate-600 tabular-nums">
+                  Composite score: <strong>{assignment.explain.score.toFixed(2)}</strong> · Shift load: <strong>{assignment.strain_su.toFixed(1)} pts</strong>
+                </div>
+              )}
+            </div>
           </div>
 
           {loading ? (

@@ -12,6 +12,7 @@ from engine import (
     CompositionMember,
     HistoryFeatures,
     Officer,
+    RotationEntry,
     RuleConfig,
     SlotSpec,
     StationSnapshot,
@@ -28,6 +29,7 @@ from ..models.dynamic import (
     DutyRequirement,
     Roster,
     RosterSlot,
+    RotationQueueState,
     StatusPeriod,
     StrainLedger,
 )
@@ -430,6 +432,30 @@ async def build_station_snapshot(
                         )
             cur += timedelta(days=1)
 
+    # Persistent rotation queues per duty_code for this station
+    rq_rows = (
+        await db.execute(
+            select(RotationQueueState)
+            .where(RotationQueueState.station_id == station_id)
+            .order_by(RotationQueueState.completed_turns.asc(), RotationQueueState.queue_pos.asc())
+        )
+    ).scalars().all()
+    rot_queues: Dict[str, List[RotationEntry]] = {}
+    for rq in rq_rows:
+        rot_queues.setdefault(rq.duty_code, []).append(
+            RotationEntry(
+                officer_id=rq.personnel_id,
+                duty_code=rq.duty_code,
+                rank=rq.rank,
+                queue_pos=int(rq.queue_pos or 0),
+                completed_turns=int(rq.completed_turns or 0),
+                skipped_turns=int(rq.skipped_turns or 0),
+                deferred_offs=int(rq.deferred_offs or 0),
+                last_served_at=_as_utc(rq.last_served_at) if rq.last_served_at else None,
+            )
+        )
+    frozen_rot = {k: tuple(v) for k, v in rot_queues.items()}
+
     base_snap = StationSnapshot(
         station_id=station_id,
         blocks=tuple(blocks),
@@ -441,6 +467,7 @@ async def build_station_snapshot(
         rollcall_ids=rollcall_ids,
         holidays=frozenset(holiday_set),
         station_name=station.name_en,
+        rotation_queues=frozen_rot,
     )
     snap_hash = compute_snapshot_hash(base_snap)
     return StationSnapshot(
@@ -455,4 +482,5 @@ async def build_station_snapshot(
         rollcall_ids=base_snap.rollcall_ids,
         holidays=base_snap.holidays,
         station_name=base_snap.station_name,
+        rotation_queues=frozen_rot,
     )

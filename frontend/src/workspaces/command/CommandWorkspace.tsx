@@ -13,6 +13,8 @@ import {
   Edit3,
   BarChart3,
   Layers,
+  MapPin,
+  Sparkles,
 } from 'lucide-react';
 import type {
   Roster,
@@ -34,8 +36,10 @@ import { todayIst, addDaysIso, computePeriodEndIso } from '../../utils/date';
 import { WhyExplainDrawer } from './WhyExplainDrawer';
 import { OverrideModal } from './OverrideModal';
 import { RosterGeneratorModal } from './RosterGeneratorModal';
+import { LiveRotationSimulator } from './LiveRotationSimulator';
+import { OutOfDistrictPanel } from './OutOfDistrictPanel';
 
-type Tab = 'overview' | 'requirements' | 'roster' | 'approvals' | 'leaves' | 'settings';
+type Tab = 'overview' | 'requirements' | 'roster' | 'simulator' | 'ood' | 'approvals' | 'leaves' | 'settings';
 
 interface CommandWorkspaceProps {
   stationId: number;
@@ -407,6 +411,8 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       badge: requirements.length || undefined,
     },
     { key: 'roster', label: t('nav.roster'), icon: <Layers className="w-3.5 h-3.5" /> },
+    { key: 'simulator', label: 'Live Simulator', icon: <Sparkles className="w-3.5 h-3.5" /> },
+    { key: 'ood', label: 'Out-of-District', icon: <MapPin className="w-3.5 h-3.5" /> },
     { key: 'approvals', label: t('nav.approvals'), icon: <History className="w-3.5 h-3.5" /> },
     {
       key: 'leaves',
@@ -1220,6 +1226,18 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      {/* Live Rotation Simulator (Operational Digital Twin) */}
+      {tab === 'simulator' && (
+        <LiveRotationSimulator
+          stationId={stationId}
+          rosterId={roster ? Number(roster.id) : null}
+          onApplied={() => void loadAll()}
+        />
+      )}
+
+      {/* Out-of-District Deployments */}
+      {tab === 'ood' && <OutOfDistrictPanel stationId={stationId} />}
 
       {/* Why? Explainability Drawer */}
       <WhyExplainDrawer

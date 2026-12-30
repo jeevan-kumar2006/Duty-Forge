@@ -52,7 +52,16 @@ async def test_group_independent_read_and_station_scope(client, db_session):
     url = "/api/v1/notices"
     blocked = await client.post(url, headers=sho, json=dict(data, recipient=account.id))
     assert blocked.status_code == 403
-    assert (await client.post(url, headers=sho, json=data)).json()["count"] == 2
+    home_personnel_count = len(
+        (
+            await db_session.execute(
+                select(AppUser.id)
+                .join(UserScope, UserScope.user_id == AppUser.id)
+                .where(AppUser.role == "PERSONNEL", UserScope.station_id == home)
+            )
+        ).scalars().all()
+    )
+    assert (await client.post(url, headers=sho, json=data)).json()["count"] == home_personnel_count
 
     async def latest(headers):
         rows = (await client.get("/api/v1/notifications", headers=headers)).json()

@@ -215,13 +215,13 @@ async def build_station_board(
             bucket_counts[b] = bucket_counts.get(b, 0) + 1
             if sp.status in leave_buckets:
                 leave_buckets[sp.status].append(chip(p, {"status": sp.status, "location": sp.location}))
-            elif sp.status in {"TRAINING", "OOD", "SPL_DUTY", "POST_NIGHT_REST", "DUE_FROM_LEAVE"}:
+            elif sp.status in {"TRAINING", "OOD", "OUT_OF_DISTRICT", "SPL_DUTY", "POST_NIGHT_REST", "DUE_FROM_LEAVE"}:
                 away_list.append(
                     chip(p, {"status": sp.status, "location": sp.location, "out_station": sp.out_station})
                 )
-                if sp.status == "OOD":
+                if sp.status in {"OOD", "OUT_OF_DISTRICT"}:
                     ood_by_rank[p.rank] = ood_by_rank.get(p.rank, 0) + 1
-            if sp.status not in {"OOD", "ABSENT", "W_OFF", "CL", "EL", "C_OFF", "COM_LEAVE", "TRAINING", "SPL_DUTY"}:
+            if sp.status not in {"OOD", "OUT_OF_DISTRICT", "ABSENT", "W_OFF", "CL", "EL", "C_OFF", "COM_LEAVE", "TRAINING", "SPL_DUTY"}:
                 present_by_rank[p.rank] = present_by_rank.get(p.rank, 0) + 1
         elif asns:
             bucket_counts["ACTIVE"] = bucket_counts.get("ACTIVE", 0) + 1
