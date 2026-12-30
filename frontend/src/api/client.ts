@@ -731,7 +731,11 @@ export async function rawRequest<T>(
   };
   if (tokenAtRequestStart) headers['Authorization'] = `Bearer ${tokenAtRequestStart}`;
 
-  const timeoutMs = path.startsWith('/auth/login') ? 10000 : 25000;
+  const timeoutMs = path.startsWith('/auth/login')
+    ? 10000
+    : path.startsWith('/rosters/generate') || path.startsWith('/rosters/preview')
+      ? 45000
+      : 25000;
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 

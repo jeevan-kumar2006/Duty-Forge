@@ -146,10 +146,11 @@ const AuthenticatedApp: React.FC = () => {
           if (toastTimer) window.clearTimeout(toastTimer);
           toastTimer = window.setTimeout(() => setSmsToast(null), 3500);
         })
-        .catch(() => {
-          setSmsToast('Unable to toggle SMS Live Mode');
+        .catch((err) => {
+          const detail = err instanceof Error && err.message ? err.message : 'Unable to toggle SMS Live Mode';
+          setSmsToast(`SMS toggle failed: ${detail}`);
           if (toastTimer) window.clearTimeout(toastTimer);
-          toastTimer = window.setTimeout(() => setSmsToast(null), 3000);
+          toastTimer = window.setTimeout(() => setSmsToast(null), 4000);
         });
     };
     window.addEventListener('keydown', onKeyDown);

@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from engine import RosterProposal, StationSnapshot
@@ -252,26 +252,27 @@ async def commit_proposal(
                 if a.is_night:
                     st_row["nights"] += 1
 
+        eval_dicts: List[Dict[str, Any]] = []
         for ev in proposal.evaluations:
             rs = slot_rows_by_key.get(ev.slot_id)
             if rs is None:
                 continue
-            eval_rows.append(
-                RosterSlotEvaluation(
-                    roster_id=roster.id,
-                    slot_id=rs.id,
-                    slot_key=ev.slot_id,
-                    personnel_id=ev.officer_id,
-                    member_role=ev.member_role,
-                    verdict=ev.verdict,
-                    rank_position=ev.rank_position,
-                    total_score=Decimal(str(round(ev.total_score, 4))) if ev.total_score is not None else None,
-                    primary_reason_en=ev.primary_reason_en,
-                    primary_reason_kn=ev.primary_reason_kn,
-                    failed_hard_gates=[dict(g) for g in ev.failed_hard_gates],
-                    soft_warnings=[dict(g) for g in ev.soft_warnings],
-                    score_factors=dict(ev.score_factors),
-                )
+            eval_dicts.append(
+                {
+                    "roster_id": roster.id,
+                    "slot_id": rs.id,
+                    "slot_key": ev.slot_id,
+                    "personnel_id": ev.officer_id,
+                    "member_role": ev.member_role,
+                    "verdict": ev.verdict,
+                    "rank_position": ev.rank_position,
+                    "total_score": Decimal(str(round(ev.total_score, 4))) if ev.total_score is not None else None,
+                    "primary_reason_en": ev.primary_reason_en,
+                    "primary_reason_kn": ev.primary_reason_kn,
+                    "failed_hard_gates": [dict(g) for g in ev.failed_hard_gates],
+                    "soft_warnings": [dict(g) for g in ev.soft_warnings],
+                    "score_factors": dict(ev.score_factors),
+                }
             )
             st_row = stats.get(ev.officer_id)
             if st_row is not None:
@@ -285,7 +286,8 @@ async def commit_proposal(
                         if g.get("gate") == "G1":
                             st_row["status_reasons"].add(str(g.get("detail", "Unavailable")))
 
-        db.add_all(eval_rows)
+        if eval_dicts:
+            await db.execute(insert(RosterSlotEvaluation), eval_dicts)
 
         for o in snap.officers:
             sr = stats[o.id]

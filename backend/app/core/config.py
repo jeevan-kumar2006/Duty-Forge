@@ -6,8 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
 
+from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+# Load backend/.env (preferred) and repo-root .env without overriding explicit shell env vars
+load_dotenv(REPO_ROOT / "backend" / ".env", override=False)
+load_dotenv(REPO_ROOT / ".env", override=False)
 DEFAULT_SQLITE_PATH = REPO_ROOT / "backend" / "duty_forge.db"
 
 
@@ -54,7 +58,7 @@ class Settings:
             o.strip()
             for o in os.getenv(
                 "ALLOWED_ORIGINS",
-                "http://localhost:5173,http://127.0.0.1:5173,https://localhost,http://localhost:3000",
+                "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5175,http://127.0.0.1:5175,https://localhost,http://localhost:3000",
             ).split(",")
             if o.strip()
         ]
