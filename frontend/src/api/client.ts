@@ -1,3 +1,4 @@
+import { parseSmsMode, type SmsMode } from './smsMode';
 import type {
   TokenResponse,
   Station,
@@ -2512,22 +2513,23 @@ export const api = {
     );
   },
 
-  async getSmsMode(): Promise<{ enabled: boolean }> {
-    return withFallback(
-      () => rawRequest<{ enabled: boolean }>('/notifications/sms/mode'),
-      () => ({ enabled: false }),
-    );
+  async getSmsMode(): Promise<SmsMode> {
+    if (isOfflineDemo()) throw new Error('SMS requires an online session.');
+    return parseSmsMode(await rawRequest<unknown>('/notifications/sms/mode'));
   },
 
   async setSmsMode(enabled: boolean): Promise<{ enabled: boolean }> {
-    return withFallback(
-      () =>
-        rawRequest<{ enabled: boolean }>('/notifications/sms/mode', {
-          method: 'POST',
-          body: JSON.stringify({ enabled }),
-        }),
-      () => ({ enabled: false }),
-    );
+    if (isOfflineDemo()) throw new Error('SMS requires an online session.');
+    // The keyboard shortcut can bypass the panel. Check compatibility before arming.
+    if (enabled) {
+      const status = await api.getSmsMode();
+      if (status.problems.length) throw new Error(status.problems.join('. '));
+    }
+    const result = await rawRequest<unknown>('/notifications/sms/mode', {
+      method: 'POST', body: JSON.stringify({ enabled }),
+    });
+    if (!enabled && (result as {enabled?: boolean} | null)?.enabled === false) return {enabled: false};
+    return parseSmsMode(result);
   },
 
   async markNotificationRead(id: string): Promise<void> {

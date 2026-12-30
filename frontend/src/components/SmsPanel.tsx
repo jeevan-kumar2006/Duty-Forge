@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, rawRequest } from '../api/client';
 
-type Mode = { enabled: boolean; problems: string[]; allowed_count: number; device: string };
+import type { SmsMode } from '../api/smsMode';
 type Result = { status: string; last_error?: string; batch_id?: string };
 type Log = Result & { id: number; phone_masked: string; template_code: string };
 type Contact = { id: string; name: string; allowed: boolean; last4: string };
@@ -13,7 +13,7 @@ const describe = (r: Result) => r.status === 'SENT'
 
 export function SmsPanel({ stationId, role, enabled, onChange }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [mode, setMode] = useState<Mode>();
+  const [mode, setMode] = useState<SmsMode>();
   const [logs, setLogs] = useState<Log[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [id, setId] = useState('');
@@ -36,12 +36,27 @@ export function SmsPanel({ stationId, role, enabled, onChange }: Props) {
     setInfo('');
     try {
       if (action) setInfo(await action());
-      const status = await rawRequest<Mode>('/notifications/sms/mode');
+      const status = await api.getSmsMode();
       setMode(status);
       onChange(status.enabled);
-      if (role !== 'SW') setLogs(await rawRequest<Log[]>('/sms/logs?limit=10'));
-      if (edit) setContacts(await rawRequest<Contact[]>('/notifications/sms/contacts?station_id=' + stationId));
-    } catch (e) { setInfo(String(e)); } finally { setBusy(false); }
+      const [recent, people] = await Promise.all([
+        role === 'SW' ? [] : rawRequest<unknown>('/sms/logs?limit=10'),
+        edit ? rawRequest<unknown>('/notifications/sms/contacts?station_id=' + stationId) : [],
+      ]);
+      if (!Array.isArray(recent) || !recent.every(r => r && typeof r.status === 'string' &&
+          typeof r.template_code === 'string' && typeof r.phone_masked === 'string') ||
+          !Array.isArray(people) || !people.every(c => c && typeof c.id === 'string' &&
+          typeof c.name === 'string' && typeof c.allowed === 'boolean')) {
+        throw new Error('Unexpected SMS logs or contacts. Check the backend version and refresh status.');
+      }
+      setLogs(recent);
+      setContacts(people);
+    } catch (e) {
+      setMode(undefined);
+      setLogs([]);
+      setContacts([]);
+      setInfo(previous => [previous, e instanceof Error ? e.message : String(e)].filter(Boolean).join(' '));
+    } finally { setBusy(false); }
   }
   return <>
     <button type="button" className={'rounded-md border px-2 py-1 text-xs font-semibold ' +
@@ -81,6 +96,11 @@ export function SmsPanel({ stationId, role, enabled, onChange }: Props) {
             }); }}>Update officer phone</button>
         </details>}
       </div>}
+      {!mode && !busy && <button className={button} onClick={() => void run(async () => {
+        await api.setSmsMode(false);
+        onChange(false);
+        return 'Live SMS disabled.';
+      })}>Disable live SMS</button>}
       <p className="my-3 break-words text-sm font-medium" role="status">{busy ? 'Checking...' : info}</p>
       <button className="underline" disabled={busy} onClick={()=>void run()}>Refresh status</button>
       {logs.map(l=><div className="border-t py-2 text-xs break-words" key={l.id}>
