@@ -23,6 +23,8 @@ from ...models.static import Station, Personnel
 from ...services.dispatch import candidates
 from ...services.ledger_service import record_workload_completion
 
+from ...services.sms_service import officer_alert
+
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 DB = Annotated[AsyncSession, Depends(get_db)]
 User = Annotated[UserPrincipal, Depends(get_current_user)]
@@ -245,6 +247,8 @@ async def change(db, user, body, iid=""):
             target = dict(to_personnel=row.responder_id) if action == "Assigned" else dict(to_role="SP" if action == "Escalated" else "SHO")
             db.add(Notification(**target, station_id=row.station_id, kind="INCIDENT_" + action.upper(),
                                 payload=payload(row, event), created_at=now))
+        if action == "Assigned":
+            await officer_alert(db, row.responder_id, row.station_id, f"incident:{event.id}", "New assignment")
         await append_audit(db, action="INCIDENT_" + action.upper(), entity="incident", entity_id=row.id,
                            actor=user.user_id, actor_role=user.role, station_id=row.station_id,
                            before={"status": previous}, after={"status": row.status, "event_id": event.id})

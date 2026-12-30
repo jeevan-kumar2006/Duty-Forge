@@ -55,7 +55,7 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
   initialTab = 'board',
 }) => {
   const { lang, t } = useI18n();
-  const { user } = useAuth();
+  const { user, offlineDemo } = useAuth();
   const [tab, setTab] = useState<Tab>(initialTab);
   const [date, setDate] = useState(() => todayIst());
   const [board, setBoard] = useState<StationBoard | null>(null);
@@ -88,6 +88,8 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
   const [rollcallSearch, setRollcallSearch] = useState('');
 
   // Broadcast form
+  const [bcSms, setBcSms] = useState(false);
+  const [posting, setPosting] = useState(false);
   const [bcEn, setBcEn] = useState('');
   const [bcKn, setBcKn] = useState('');
   const toastTimerRef = useRef<number | null>(null);
@@ -190,18 +192,26 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
 
   const handlePostBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bcEn.trim()) return;
-    await api.postBroadcast({
-      station_id: stationId,
-      body_en: bcEn.trim(),
-      body_kn: bcKn.trim() || bcEn.trim(),
-      author: user?.name_en ?? 'Station Writer',
-    });
-    setBcEn('');
-    setBcKn('');
-    const bc = await api.getBroadcasts(stationId);
-    setBroadcasts(bc);
-    showToast('Broadcast posted to station feed.');
+    if (!bcEn.trim() || posting) return;
+    setPosting(true);
+    try {
+      const result = await api.postBroadcast({
+        station_id: stationId,
+        sms: bcSms && !offlineDemo,
+        body_en: bcEn.trim(),
+        body_kn: bcKn.trim() || bcEn.trim(),
+        author: user?.name_en ?? 'Station Writer',
+      });
+      setBcEn('');
+      setBcKn('');
+      setBcSms(false);
+      showToast(bcSms ? 'Broadcast posted. SMS queued for ' + (result.sms_queued ?? 0) + ' allowed contacts.' : 'Broadcast posted to station feed.');
+      setBroadcasts(await api.getBroadcasts(stationId));
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setPosting(false);
+    }
   };
 
   const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
@@ -480,7 +490,11 @@ export const StationWorkspace: React.FC<StationWorkspaceProps> = ({
                     placeholder="ಕನ್ನಡದಲ್ಲಿ ಸೂಚನೆ..."
                   />
                 </div>
-                <Button type="submit" variant="primary">
+                {!offlineDemo && <label className="flex gap-2 text-xs">
+                  <input type="checkbox" checked={bcSms} onChange={e=>setBcSms(e.target.checked)}/>
+                  Also send an SMS alert to allowed station contacts
+                </label>}
+                <Button type="submit" variant="primary" disabled={posting}>
                   <Send className="w-3.5 h-3.5" />
                   Send Broadcast
                 </Button>

@@ -111,11 +111,16 @@ async def lifespan(_app: FastAPI):
                     settings.database_url,
                     user_count,
                 )
+    from .services.sms_service import sms_worker
+    sms_task = asyncio.create_task(sms_worker())
     task = asyncio.create_task(incidents.worker())
     try:
         yield
     finally:
         task.cancel()
+        sms_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await sms_task
         with suppress(asyncio.CancelledError):
             await task
 

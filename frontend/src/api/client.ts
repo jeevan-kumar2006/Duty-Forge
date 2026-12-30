@@ -2526,7 +2526,7 @@ export const api = {
           method: 'POST',
           body: JSON.stringify({ enabled }),
         }),
-      () => ({ enabled }),
+      () => ({ enabled: false }),
     );
   },
 
@@ -2548,11 +2548,12 @@ export const api = {
   },
 
   async postBroadcast(payload: {
+    sms?: boolean;
     station_id: number;
     body_en: string;
     body_kn: string;
     author: string;
-  }): Promise<BroadcastItem> {
+  }): Promise<BroadcastItem & {sms_queued?: number}> {
     return withFallback(
       () => rawRequest<BroadcastItem>('/broadcasts', { method: 'POST', body: JSON.stringify(payload) }),
       () => {

@@ -207,6 +207,7 @@ class BandobastCreate(BaseModel):
 
 
 class BroadcastCreate(BaseModel):
+    sms: bool = False
     station_id: Optional[int] = None
     body_en: str = Field(..., min_length=1)
     body_kn: Optional[str] = None

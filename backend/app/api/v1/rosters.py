@@ -58,7 +58,7 @@ from ...schemas.roster import (
 from ...services.committer import commit_proposal
 from ...services.forensics import embed_reason_local
 from ...services.ledger_service import complete_assignment_workload
-from ...services.sms_service import dispatch_queued_sms, enqueue_sms, is_sms_live_armed
+from ...services.sms_service import enqueue_sms, officer_alert
 from ...services.snapshot_builder import build_station_snapshot
 from ...core.security import decrypt_pii
 
@@ -1769,8 +1769,6 @@ async def _transition_roster(
         await db.commit()
 
     if target_state == "PUBLISHED":
-        if is_sms_live_armed():
-            await dispatch_queued_sms(db, max_batch=50)
         await emit_event(
             "roster.published",
             {"roster_id": roster.id, "station_id": roster.station_id, "version": roster.version},
@@ -2071,6 +2069,9 @@ async def extend_roster_assignment(
             payload={"assignment_id": asn.id, "action": "EXTENDED", "extra_minutes": extra_min, "reason": reason},
         )
     )
+    if roster.state == "PUBLISHED":
+        await officer_alert(db, asn.personnel_id, roster.station_id,
+                            f"extension:{asn.id}:{asn.extended_minutes}", "Duty hours updated")
     await append_audit(
         db,
         action="DUTY_EXTEND",

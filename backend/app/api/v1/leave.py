@@ -36,6 +36,8 @@ from ...schemas.roster import LeaveCreate, LeaveDecision
 from ...services.availability import IST
 from ...services.snapshot_builder import build_station_snapshot
 
+from ...services.sms_service import officer_alert
+
 router = APIRouter(prefix="/leave", tags=["leave"])
 
 
@@ -433,6 +435,8 @@ async def approve_leave(
             payload={"leave_id": lv.id, "kind": lv.kind, "start_date": lv.start_date.isoformat()},
         )
     )
+    if p:
+        await officer_alert(db, lv.personnel_id, p.station_id, f"leave:{lv.id}:APPROVE", "Leave status updated")
     await append_audit(
         db,
         action="LEAVE_APPROVE",
@@ -498,6 +502,8 @@ async def cancel_leave(
             sp.cancelled = True
             sp.reason = body.note or "LEAVE_CANCELLED"
 
+    if p:
+        await officer_alert(db, lv.personnel_id, p.station_id, f"leave:{lv.id}:CANCEL", "Leave status updated")
     await append_audit(
         db,
         action="LEAVE_CANCEL",
@@ -535,6 +541,8 @@ async def reject_leave(
     lv.decided_at = datetime.now(timezone.utc)
     if body.note:
         lv.reason = f"{lv.reason or ''} | Rejected: {body.note}".strip(" |")
+    if p:
+        await officer_alert(db, lv.personnel_id, p.station_id, f"leave:{lv.id}:REJECT", "Leave status updated")
     await append_audit(
         db,
         action="LEAVE_REJECT",

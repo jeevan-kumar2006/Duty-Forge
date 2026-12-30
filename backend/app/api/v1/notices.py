@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.audit import append_audit
+from ...services.sms_service import officer_alert, sms_mode
 from ...core.db import get_db
 from ...core.rbac import UserPrincipal, get_current_user
 from ...core.sse import emit_event
@@ -26,6 +27,7 @@ AUDIENCES = {
 
 
 class Notice(BaseModel):
+    sms: bool = False
     role: str
     recipient: Optional[str] = None
     priority: Literal["normal", "important"] = "normal"
@@ -76,11 +78,21 @@ async def send_notice(body: Notice, user: UserPrincipal = Depends(get_current_us
                if r["role"] == body.role and (body.recipient is None or r["id"] == body.recipient)]
     if not targets:
         raise HTTPException(403, "No eligible recipients for this selection")
+    if body.sms and not sms_mode()["enabled"]:
+        raise HTTPException(409, "Enable live SMS first or uncheck SMS to send in-app only.")
+    queued = 0
     for target in targets:
-        db.add(Notification(to_user_id=target["id"], to_role=target["role"],
+        notification = Notification(to_user_id=target["id"], to_role=target["role"],
                             station_id=target["station_id"], kind="NOTICE",
                             payload={"title": f"{user.role} · {user.display_name or user.username}",
-                                     "message": message, "priority": body.priority}))
+                                     "message": message, "priority": body.priority})
+        db.add(notification)
+        if body.sms:
+            await db.flush()
+            account = await db.get(AppUser, target["id"])
+            if await officer_alert(db, account.personnel_id, target["station_id"],
+                                   f"notice:{notification.id}", "", notice=True):
+                queued += 1
     await append_audit(db, action="NOTICE_SENT", entity="notification", entity_id=user.user_id,
                        actor=user.user_id, actor_role=user.role, acting_for=user.acting_for,
                        after={"role": body.role, "recipients": [r["id"] for r in targets],
@@ -89,4 +101,4 @@ async def send_notice(body: Notice, user: UserPrincipal = Depends(get_current_us
     # Only an invalidation signal is shared. The inbox enforces the recipient's identity.
     for station_id in {r["station_id"] for r in targets}:
         await emit_event("notification.created", {}, station_id=station_id, target_role=body.role, db=db)
-    return {"count": len(targets)}
+    return {"count": len(targets), "sms_queued": queued}

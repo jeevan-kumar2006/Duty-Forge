@@ -38,7 +38,7 @@ const WorkspaceFallback: React.FC = () => (
 );
 
 const AuthenticatedApp: React.FC = () => {
-  const { user } = useAuth();
+  const { user, offlineDemo } = useAuth();
   const [workspace, setWorkspace] = useState<WorkspaceKey>(() =>
     user ? defaultWorkspaceForRole(user.role, user) : 'me',
   );
@@ -52,7 +52,7 @@ const AuthenticatedApp: React.FC = () => {
   const [smsLiveArmed, setSmsLiveArmed] = useState(false);
   const [smsToast, setSmsToast] = useState<string | null>(null);
   const canArmSms = Boolean(
-    user && ['SYSADMIN', 'SP', 'DYSP', 'SHO', 'ACTING_PSI', 'SW'].includes(user.role),
+    !offlineDemo && user && ['SYSADMIN', 'SP', 'DYSP', 'SHO', 'ACTING_PSI', 'SW'].includes(user.role),
   );
 
   useEffect(() => {
@@ -232,6 +232,7 @@ const AuthenticatedApp: React.FC = () => {
         syncStatus={sseStatus}
         lastSyncedAt={lastSyncedAt}
         smsLiveArmed={smsLiveArmed}
+        onSmsChange={canArmSms ? setSmsLiveArmed : undefined}
       >
         {inboxError && <p role="alert" className="text-sm text-rose-800">{inboxError} <button className="underline" onClick={refreshInbox}>Refresh inbox</button></p>}
         <Suspense fallback={<WorkspaceFallback />}>

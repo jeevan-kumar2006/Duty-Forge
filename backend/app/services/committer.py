@@ -28,6 +28,7 @@ from ..models.dynamic import (
 )
 from ..core.security import decrypt_pii
 from ..models.static import DutyTemplate, Personnel
+from ..models.auth import AppUser
 from .sms_service import enqueue_sms
 
 
@@ -353,9 +354,9 @@ async def commit_proposal(
         if critical_unfilled:
             sho_p = (
                 await db.execute(
-                    select(Personnel).where(
+                    select(Personnel).join(AppUser, AppUser.personnel_id == Personnel.id).where(
                         Personnel.station_id == snap.station_id,
-                        Personnel.rank.in_(("PI", "PSI")),
+                        AppUser.role == "SHO", AppUser.disabled.is_(False),
                         Personnel.active.is_(True),
                     ).limit(1)
                 )
@@ -370,6 +371,7 @@ async def commit_proposal(
                     idempotency_key=f"shortage:{roster.id}:v{roster.version}",
                     phone_raw=sho_phone,
                     template_code="CRITICAL_SHORTAGE",
+                    require_allowlist=True,
                     personnel_id=sho_p.id,
                     station_id=snap.station_id,
                     ref_entity="roster",

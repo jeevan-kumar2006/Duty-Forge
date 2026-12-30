@@ -42,6 +42,8 @@ from ...models.static import DutyTemplate, Personnel
 from ...services.availability import IST, compute_station_availability
 from ...services.snapshot_builder import build_station_snapshot
 
+from ...services.sms_service import officer_alert
+
 router = APIRouter(tags=["rotation_ops"])
 
 
@@ -292,6 +294,7 @@ async def apply_simulated_recovery(
     if roster is None:
         raise HTTPException(status_code=404, detail="No active roster found to apply recovery moves.")
 
+    assert_station_scope(user, roster.station_id)
     slots = (await db.execute(select(RosterSlot).where(RosterSlot.roster_id == roster.id))).scalars().all()
     slot_by_key = {s.slot_key: s for s in slots}
     now = datetime.now(timezone.utc)
@@ -323,8 +326,7 @@ async def apply_simulated_recovery(
                 during_end=ref_a.during_end,
                 member_role=ref_a.member_role,
                 source="OVERRIDE",
-                explain_json={"reason_plain": mv.reason, "source": "LIVE_SIMULATOR"},
-                scheduled_hours=ref_a.scheduled_hours,
+                explain={"reason_plain": mv.reason, "source": "LIVE_SIMULATOR"},
                 duty_status="SCHEDULED",
                 voided=False,
             )
@@ -338,6 +340,10 @@ async def apply_simulated_recovery(
                 created_at=now,
             )
         )
+        if roster.state == "PUBLISHED":
+            for pid in {mv.removed_officer_id, mv.replacement_officer_id}:
+                await officer_alert(db, pid, roster.station_id, f"recover:{roster.id}:{roster.version}:{pid}",
+                                    "Duty schedule updated")
         applied += 1
 
     roster.version = int(roster.version) + 1
@@ -503,6 +509,8 @@ async def create_out_of_district_deployment(
         created_at=datetime.now(timezone.utc),
     )
     db.add(dep)
+    await db.flush()
+    await officer_alert(db, body.personnel_id, body.station_id, f"external:{dep.id}", "New deployment")
     db.add(
         Notification(
             to_personnel=body.personnel_id,
@@ -550,6 +558,7 @@ async def mark_out_of_district_returned(
         raise HTTPException(status_code=404, detail="Out-of-district deployment not found")
     assert_station_scope(user, dep.station_id)
     now = datetime.now(timezone.utc)
+    await officer_alert(db, dep.personnel_id, dep.station_id, f"return:{dep.id}", "Deployment return recorded")
     dep.status = "COMPLETED"
     dep.returned_at = now
     if dep.status_period_id:

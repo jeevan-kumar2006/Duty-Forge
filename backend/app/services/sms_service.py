@@ -8,6 +8,7 @@ Security & Privacy:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -18,12 +19,40 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models.dynamic import SmsOutbox
+from ..models.dynamic import SmsOutbox, Assignment, Roster, RosterSlot
+from ..models.static import Personnel
+from ..core.security import decrypt_pii
 
 logger = logging.getLogger(__name__)
 
 # Server-side runtime arming gate — ALWAYS starts False on backend startup
 _sms_live_armed: bool = False
+_armed_since: Optional[datetime] = None
+_dispatch_lock = asyncio.Lock()
+
+
+def sms_mode():
+    provider = os.getenv("SMS_PROVIDER", "simulated").strip().lower()
+    problems = []
+    if provider != "textbee":
+        problems.append("Set SMS_PROVIDER=textbee")
+    if not os.getenv("TEXTBEE_API_KEY", "").strip():
+        problems.append("Add TEXTBEE_API_KEY")
+    if os.getenv("TEXTBEE_DRY_RUN", "true").strip().lower() != "false":
+        problems.append("Set TEXTBEE_DRY_RUN=false for live SMS")
+    allowed = get_allowed_phones_from_env()
+    if not allowed:
+        problems.append("Add a valid number to TEXTBEE_ALLOWED_PHONES")
+    slot = os.getenv("TEXTBEE_SIM_SLOT", "").strip()
+    if slot and slot not in tuple("01234567"):
+        problems.append("Use 0 for SIM 1 or 1 for SIM 2, or leave TEXTBEE_SIM_SLOT empty")
+    cap = os.getenv("TEXTBEE_DAILY_CAP", "40").strip()
+    if not cap.isdecimal() or not 0 < int(cap):
+        problems.append("Set a positive TEXTBEE_DAILY_CAP")
+    return {"enabled": _sms_live_armed and not problems, "provider": provider,
+            "problems": problems, "allowed_count": len(allowed),
+            "device": "configured" if os.getenv("TEXTBEE_DEVICE_ID", "").strip() else "default"}
+
 
 
 def is_sms_live_armed() -> bool:
@@ -31,7 +60,11 @@ def is_sms_live_armed() -> bool:
 
 
 def set_sms_live_armed(enabled: bool) -> bool:
-    global _sms_live_armed
+    global _sms_live_armed, _armed_since
+    if enabled and not _sms_live_armed:
+        _armed_since = datetime.now(timezone.utc)
+    if not enabled:
+        _armed_since = None
     _sms_live_armed = bool(enabled)
     return _sms_live_armed
 
@@ -69,6 +102,8 @@ SMS_TEMPLATES: Dict[str, Dict[str, str]] = {
         "en": "DutyForge Alert: {count} critical unfilled duty slot(s) at {station}. Review roster immediately.",
         "kn": "DutyForge Alert: {count} critical unfilled slot(s) at {station}. Review immediately.",
     },
+    "NOTICE": {"en": "DutyForge: You have a new command notice. Sign in to read it."},
+    "UPDATE": {"en": "DutyForge: {topic}. Sign in to check your updates."},
     "SMS_TEST": {
         "en": "DutyForge Test SMS: Gateway check OK ({ts}).",
         "kn": "DutyForge Test SMS: Gateway check OK ({ts}).",
@@ -174,9 +209,32 @@ async def enqueue_sms(
         attempts=0,
         created_at=datetime.now(timezone.utc),
     )
+    if provider == "textbee" and not _sms_live_armed:
+        # Distinguish messages queued in the same clock tick as arming.
+        rec.provider = "disarmed"
+    if require_allowlist and not sms_mode()["enabled"]:
+        # Draft/offline actions must never turn into live sends after arming.
+        rec.status = "DISARMED"
+        rec.last_error = "Live SMS was off when this event occurred"
     db.add(rec)
     await db.flush()
     return rec
+
+
+async def officer_alert(db, pid, station_id, key, topic, *, notice=False):
+    if not pid or not sms_mode()["enabled"]:
+        return None
+    officer = await db.get(Personnel, pid)
+    if not officer or not officer.active or officer.station_id != station_id:
+        return None
+    try:
+        phone = decrypt_pii(officer.phone_enc)
+    except Exception:
+        return None
+    return await enqueue_sms(db, idempotency_key=key, phone_raw=phone,
+                             template_code="NOTICE" if notice else "UPDATE",
+                             personnel_id=pid, station_id=station_id, require_allowlist=True,
+                             params={"topic": topic})
 
 
 async def cancel_obsolete_sms(
@@ -214,11 +272,18 @@ async def dispatch_queued_sms(
     *,
     max_batch: int = 50,
     max_attempts: int = 3,
+    only_id: Optional[int] = None,
 ) -> Dict[str, int]:
+    async with _dispatch_lock:
+        return await _dispatch(db, max_batch, max_attempts, only_id)
+
+
+async def _dispatch(db, max_batch, max_attempts, only_id):
     """Process queued SMS messages via TextBee or simulated mode with dry-run, allowlist, daily cap, and 429 guardrails."""
     provider = os.getenv("SMS_PROVIDER", "simulated").strip().lower() or "simulated"
     dry_run = os.getenv("TEXTBEE_DRY_RUN", "true").strip().lower() != "false"
-    daily_cap = int(os.getenv("TEXTBEE_DAILY_CAP", "40"))
+    raw_cap = os.getenv("TEXTBEE_DAILY_CAP", "40").strip()
+    daily_cap = int(raw_cap) if raw_cap.isdecimal() else 0
     allowed_phones = get_allowed_phones_from_env()
     api_key = os.getenv("TEXTBEE_API_KEY", "").strip()
     device_id = os.getenv("TEXTBEE_DEVICE_ID", "").strip()
@@ -226,7 +291,7 @@ async def dispatch_queued_sms(
 
     rows = (
         await db.execute(
-            select(SmsOutbox)
+            select(SmsOutbox).where(SmsOutbox.id == only_id if only_id is not None else True)
             .where(SmsOutbox.status == "QUEUED", SmsOutbox.attempts < max_attempts)
             .order_by(SmsOutbox.id.asc())
             .limit(max_batch)
@@ -243,6 +308,32 @@ async def dispatch_queued_sms(
     sent_today = await _sent_today_count(db) if provider == "textbee" else 0
 
     for rec in rows:
+        created = rec.created_at if rec.created_at.tzinfo else rec.created_at.replace(tzinfo=timezone.utc)
+        if provider == "textbee" and not dry_run and _armed_since and (
+            created < _armed_since or rec.provider != "textbee" or (now - created).total_seconds() > 900
+        ):
+            rec.status, rec.last_error = "CANCELLED", "Stale or pre-arming message"
+            skipped += 1
+            continue
+        if provider == "textbee" and not dry_run and rec.personnel_id:
+            officer = await db.get(Personnel, rec.personnel_id)
+            try:
+                current_phone = normalize_verified_phone(decrypt_pii(officer.phone_enc)) if officer else None
+            except Exception:
+                current_phone = None
+            if not officer or not officer.active or current_phone != rec.phone_e164:
+                rec.status, rec.last_error = "CANCELLED", "Recipient contact changed or unavailable"
+                skipped += 1
+                continue
+        if rec.template_code == "DUTY_REMINDER" and rec.ref_entity == "assignment" and rec.ref_id:
+            active = await db.scalar(select(Assignment.id).join(RosterSlot, Assignment.slot_id == RosterSlot.id)
+                .join(Roster, RosterSlot.roster_id == Roster.id).where(
+                    Assignment.id == int(rec.ref_id), Assignment.personnel_id == rec.personnel_id,
+                    Assignment.voided.is_(False), Assignment.during_start > now, Roster.state == "PUBLISHED"))
+            if not active:
+                rec.status = "CANCELLED"
+                skipped += 1
+                continue
         rec.attempts = int(rec.attempts or 0) + 1
         rec.provider = provider
         rec.message_text = sanitize_ascii_sms(rec.message_text, MAX_ASCII_SMS_LEN)
@@ -282,7 +373,7 @@ async def dispatch_queued_sms(
         # 4. Runtime live-arming gate (always starts False on startup)
         if not _sms_live_armed:
             rec.status = "DISARMED"
-            rec.last_error = "Outbound SMS disarmed (arm via Shift+1 or POST /api/v1/notifications/sms/mode)"
+            rec.last_error = "Enable live SMS in the SMS panel first"
             disarmed += 1
             continue
 
@@ -299,7 +390,7 @@ async def dispatch_queued_sms(
         if device_id:
             body["deviceId"] = device_id
         if sim_slot_raw.isdigit():
-            body["simSlot"] = int(sim_slot_raw)
+            body["simSlotIndex"] = int(sim_slot_raw)
 
         try:
             import httpx
@@ -315,8 +406,26 @@ async def dispatch_queued_sms(
                     json=body,
                 )
             if 200 <= r.status_code < 300:
-                rec.status = "SENT"
-                rec.provider_message_id = r.headers.get("X-Message-Id") or f"tb-{uuid4().hex[:10]}"
+                batch_id = r.headers.get("X-Message-Id")
+                try:
+                    payload = r.json()
+                    data = payload.get("data", payload)
+                    if not isinstance(data, dict) or data.get("success") is False:
+                        rec.status, rec.last_error = "FAILED", "TextBee did not accept the batch"
+                        failed += 1
+                        continue
+                    batch_id = data.get("smsBatchId") or batch_id
+                except (ValueError, AttributeError):
+                    if not batch_id:
+                        rec.status, rec.last_error = "FAILED", "Invalid TextBee response"
+                        failed += 1
+                        continue
+                if not batch_id:
+                    rec.status, rec.last_error = "FAILED", "No TextBee batch confirmation"
+                    failed += 1
+                    continue
+                rec.status = "SENT"  # legacy outbox name for gateway acceptance only
+                rec.provider_message_id = str(batch_id)[:128]
                 rec.sent_at = now
                 rec.last_error = None
                 sent += 1
@@ -328,11 +437,15 @@ async def dispatch_queued_sms(
                 rec.last_error = "HTTP 429 rate limited by TextBee gateway"
                 failed += 1
             else:
-                rec.last_error = f"HTTP {r.status_code}"
-                rec.status = "FAILED" if rec.attempts >= max_attempts else "QUEUED"
+                hint = {400: "Check connected device, SIM and recipient", 401: "Check API key",
+                        403: "Check account access", 404: "Check device ID",
+                        422: "Invalid request or changed retry payload"}.get(r.status_code, "Gateway error")
+                rec.last_error = f"HTTP {r.status_code} - {hint}"
+                retry = r.status_code >= 500 or r.status_code in (408, 409)
+                rec.status = "QUEUED" if retry and rec.attempts < max_attempts else "FAILED"
                 failed += 1
         except Exception as exc:
-            rec.last_error = str(exc)[:200]
+            rec.last_error = f"Gateway request failed ({type(exc).__name__})"
             rec.status = "FAILED" if rec.attempts >= max_attempts else "QUEUED"
             failed += 1
 
@@ -346,3 +459,21 @@ async def dispatch_queued_sms(
         "skipped": skipped,
         "failed": failed,
     }
+
+async def sms_worker():
+    """Single Uvicorn worker, same runtime gate as the SMS controls."""
+    from ..core.db import SessionLocal
+    from .reminders import queue_reminders
+    loop = asyncio.get_running_loop()
+    next_reminder = 0
+    while True:
+        await asyncio.sleep(5)
+        try:
+            if sms_mode()["enabled"]:
+                async with SessionLocal() as db:
+                    await dispatch_queued_sms(db, max_batch=5)
+                    if loop.time() >= next_reminder:
+                        next_reminder = loop.time() + 60
+                        await queue_reminders(db, None, 1, None)
+        except Exception as exc:
+            logger.warning("SMS dispatcher failed (%s)", type(exc).__name__)

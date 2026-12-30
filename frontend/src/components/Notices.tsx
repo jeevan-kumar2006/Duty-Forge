@@ -17,11 +17,13 @@ export function ComposeNotice() {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [sms, setSms] = useState(false);
+  const [queued, setQueued] = useState(0);
   const [sent, setSent] = useState(0);
   const group = options.filter(r => r.role === role);
   const field = 'block w-full border border-slate-300 rounded-md mt-1 p-2 bg-white text-sm font-normal';
   async function open() {
-    setSent(0); setError(''); setOptions([]); setRole(''); setRecipient('');
+    setSms(false); setQueued(0); setSent(0); setError(''); setOptions([]); setRole(''); setRecipient('');
     setMessage(''); setImportant(false);
     dialog.current?.showModal();
     setBusy(true);
@@ -35,13 +37,13 @@ export function ComposeNotice() {
     if (busy || !recipient || !message.trim()) return;
     setBusy(true); setError('');
     try {
-      const result = await rawRequest<{count:number}>('/notices', {
+      const result = await rawRequest<{count:number; sms_queued:number}>('/notices', {
         method: 'POST', body: JSON.stringify({
           role, recipient: recipient === '*' ? null : recipient,
-          message: message.trim(), priority: important ? 'important' : 'normal',
+          sms, message: message.trim(), priority: important ? 'important' : 'normal',
         }),
       });
-      setSent(result.count);
+      setQueued(result.sms_queued); setSent(result.count);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }
   return <>
@@ -56,6 +58,7 @@ export function ComposeNotice() {
       </div>
       {sent ? <p role="status" className="text-emerald-800 text-sm">
         {kn ? `${sent} ಖಾತೆಗಳಿಗೆ ಸೂಚನೆ ಕಳುಹಿಸಲಾಗಿದೆ.` : `Notice sent to ${sent} ${sent === 1 ? 'account' : 'accounts'}.`}
+        {sms && <span className="block mt-2">SMS queued for {queued} of {sent}. {queued < sent && 'Check linked officer numbers and the allowlist.'}</span>}
       </p> : <form className="space-y-4 text-xs font-semibold text-left" onSubmit={e=>{e.preventDefault(); void send();}}>
         <label className="block">{kn ? 'ಹುದ್ದೆ' : 'Recipient role'}
           <select className={field} required value={role} onChange={e=>{setRole(e.target.value);setRecipient('');}}>
@@ -75,6 +78,10 @@ export function ComposeNotice() {
         </label>
         <label className="flex gap-2 items-center text-rose-800"><input type="checkbox" checked={important} onChange={e=>setImportant(e.target.checked)}/>
           {kn ? 'ಮುಖ್ಯ ಸೂಚನೆ • ಕೆಂಪು ಪಟ್ಟಿಯಲ್ಲಿ ತೋರಿಸಿ' : 'Important · show a red banner until read'}
+        </label>
+        <label className="flex items-start gap-2">
+          <input type="checkbox" checked={sms} onChange={e=>setSms(e.target.checked)}/>
+          Also send an SMS alert to linked, allowed phones. Message details stay in the app.
         </label>
         {error && <p role="alert" className="text-rose-800">{error}</p>}
         <button type="submit" className="bg-navy-900 text-white px-4 py-2 rounded-md disabled:opacity-50" disabled={busy || !recipient || !message.trim()}>

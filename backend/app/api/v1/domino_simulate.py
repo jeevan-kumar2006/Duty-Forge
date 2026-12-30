@@ -42,6 +42,8 @@ from ...schemas.roster import (
 )
 from ...services.snapshot_builder import build_station_snapshot
 
+from ...services.sms_service import officer_alert
+
 router = APIRouter(tags=["domino_simulate"])
 
 
@@ -164,6 +166,8 @@ async def commit_domino_plan(
                 )
             )
 
+            if roster.state == "PUBLISHED":
+                await officer_alert(db, oid, roster.station_id, f"domino:{rec.id}:{oid}", "Duty schedule updated")
     rec.state = "COMMITTED"
     rec.committed_by = user.user_id
     roster.version = int(roster.version) + 1
@@ -403,6 +407,8 @@ async def commit_bandobast_harvest(
         affected_stations.add(int(d["station_id"]))
         existing = await db.get(HarvestDrawModel, (ev.id, d["officer_id"]))
         if not existing:
+            await officer_alert(db, d["officer_id"], int(d["station_id"]),
+                                f"deploy:{ev.id}:{d['officer_id']}", "New deployment")
             db.add(HarvestDrawModel(event_id=ev.id, personnel_id=d["officer_id"], station_id=d["station_id"], explain=d))
             db.add(
                 Notification(

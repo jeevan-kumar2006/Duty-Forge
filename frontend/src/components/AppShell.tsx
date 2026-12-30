@@ -18,6 +18,7 @@ import { ComposeNotice, ImportantNotice } from './Notices';
 import type { SSEStatus } from '../hooks/useSSE';
 import { useAuth, allowedWorkspacesForRole, type WorkspaceKey } from '../context/AuthContext';
 import { useI18n } from '../i18n';
+import { SmsPanel } from './SmsPanel';
 import { Badge } from './ui';
 
 interface AppShellProps {
@@ -31,6 +32,7 @@ interface AppShellProps {
   syncStatus?: SSEStatus;
   lastSyncedAt?: string | null;
   smsLiveArmed?: boolean;
+  onSmsChange?: (enabled: boolean) => void;
   children: React.ReactNode;
 }
 
@@ -92,6 +94,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   syncStatus = 'offline',
   lastSyncedAt = null,
   smsLiveArmed = false,
+  onSmsChange,
   children,
 }) => {
   const { user, offlineDemo, logout } = useAuth();
@@ -262,12 +265,8 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* SMS LIVE Badge — shown ONLY while explicitly armed */}
-            {smsLiveArmed && (
-              <Badge tone="danger" className="animate-pulse font-bold tracking-wide">
-                SMS LIVE
-              </Badge>
-            )}
+            {onSmsChange && user && <SmsPanel stationId={stationId} role={user.role}
+              enabled={smsLiveArmed} onChange={onSmsChange} />}
 
             {/* Live Sync Indicator */}
             <div

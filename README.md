@@ -58,3 +58,15 @@ cd frontend && npm install && npm run dev
 .\.venv\Scripts\lint-imports.exe                                       # 1 kept, 0 broken
 Set-Location frontend; npm.cmd run typecheck; npm.cmd run build
 ```
+
+## TextBee SMS setup
+
+1. Copy `backend/.env.example` to `backend/.env` if you have no backend configuration yet. Keep real credentials out of Git. Existing shell variables take precedence, followed by backend, root and then SMS-only settings from `infra/.env`.
+2. Connect an Android device with SMS permission and an active SIM to TextBee. Enter the API key and approved numbers in `TEXTBEE_ALLOWED_PHONES`. Use international numbers separated by commas. Device ID is optional. Set `TEXTBEE_DRY_RUN=false` only when ready for live use.
+3. Run one backend process with `python -m uvicorn backend.app.main:app --port 8000`. The live switch and dispatch lock are process-local. Do not run multiple workers. Restart after editing environment variables.
+4. Sign in as SHO in online mode. Open SMS in the header. Check the allowlist and use Link number to officer to associate a verified number with the correct personnel record. This changes the stored profile number. Demo profiles use generated numbers.
+5. Enable live SMS. This arms automatic delivery server-wide, including eligible upcoming reminders. Enter an allowed number and use Send one test SMS. Use Refresh status and check the TextBee dashboard for the batch ID. SENT records mean gateway acceptance. Verify delivery on the receiving phone. Disable live SMS after testing.
+
+Publication, revised duties, critical shortages, upcoming shifts within an hour, incident assignments, leave decisions, deployment changes and published replacements use automatic alerts when live. Notices and station broadcasts have an explicit SMS checkbox. Their contents stay inside DutyForge. Accounts without linked eligible contact numbers receive in-app updates only.
+
+The queue runs every five seconds while armed. Transient errors receive up to three attempts. Rate limits and daily caps stop sending. Old messages from before arming are never replayed. Test messages are dispatched separately. No delivery receipts are inferred.

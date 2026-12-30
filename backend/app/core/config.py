@@ -6,12 +6,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv, dotenv_values
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 # Load backend/.env (preferred) and repo-root .env without overriding explicit shell env vars
 load_dotenv(REPO_ROOT / "backend" / ".env", override=False)
 load_dotenv(REPO_ROOT / ".env", override=False)
+# Older installs store the gateway settings alongside the infra template.
+for key, value in dotenv_values(REPO_ROOT / "infra" / ".env").items():
+    if value is not None and (key == "SMS_PROVIDER" or key.startswith("TEXTBEE_")):
+        os.environ.setdefault(key, value)
 DEFAULT_SQLITE_PATH = REPO_ROOT / "backend" / "duty_forge.db"
 
 
@@ -78,7 +82,7 @@ class Settings:
         default_factory=lambda: os.getenv("TEXTBEE_DRY_RUN", "true").strip().lower() != "false"
     )
     textbee_daily_cap: int = field(
-        default_factory=lambda: int(os.getenv("TEXTBEE_DAILY_CAP", "40"))
+        default_factory=lambda: int(os.getenv("TEXTBEE_DAILY_CAP", "40")) if os.getenv("TEXTBEE_DAILY_CAP", "40").isdecimal() else 0
     )
     textbee_allowed_phones: List[str] = field(
         default_factory=lambda: [
