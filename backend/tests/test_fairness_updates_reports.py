@@ -78,8 +78,12 @@ async def test_idempotent_workload_completion_and_duty_ack(client: AsyncClient, 
         asn_id = r_pub["slots"][0]["assignments"][0]["id"]
 
         # Officer sees duty and acknowledges it
-        duties = (await client.get("/api/v1/me/duties", headers=pc_h)).json()
+        duties = (await client.get("/api/v1/me/duties?start_date=2027-10-12", headers=pc_h)).json()
+        # The same assignment must not leak into an adjacent seven-day window.
+        before = (await client.get("/api/v1/me/duties?start_date=2027-10-05", headers=pc_h)).json()
+        assert not any(d["assignment_id"] == asn_id for d in before)
         match = next(d for d in duties if d["assignment_id"] == asn_id)
+        assert match["date"] == "2027-10-12"
         assert match["acknowledged_at"] is None
         ack = await client.post(f"/api/v1/me/duties/{asn_id}/acknowledge", headers=pc_h)
         assert ack.status_code == 200 and ack.json()["acknowledged_at"] is not None

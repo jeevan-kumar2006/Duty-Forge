@@ -187,3 +187,20 @@
     vertical-align: middle !important;
   }
 }
+
+@keyframes notice-scroll {
+  0%, 8% { transform: translateX(0); }
+  90%, 100% { transform: translateX(min(-1rem, 100cqw - 100%)); }
+}
+.notice-track { container-type: inline-size; }
+.notice-scroll {
+  padding-left: 1rem;
+  width: max-content;
+  white-space: nowrap;
+  animation: notice-scroll 30s linear infinite;
+}
+.notice-track:hover .notice-scroll { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .notice-scroll { animation: none; white-space: normal; width: auto; overflow-wrap: anywhere; }
+  .notice-motion { display: none; }
+}
