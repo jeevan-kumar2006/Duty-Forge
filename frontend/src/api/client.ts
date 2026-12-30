@@ -29,6 +29,12 @@ import type {
   NotificationItem,
   BroadcastItem,
   MyDutyItem,
+  GenerationOptionsPayload,
+  GenerationOptionsResponse,
+  RosterPreviewResult,
+  SlotExplanationsResponse,
+  OfficerExplanationResponse,
+  RosterOfficerSummaryItem,
   DriftFlag,
   OverrideAction,
   DutyStatus,
@@ -985,7 +991,22 @@ export const api = {
 
   async getPins(stationId: number): Promise<ContinuityPin[]> {
     return withFallback(
-      () => rawRequest<ContinuityPin[]>(`/stations/${stationId}/pins`),
+      async () => {
+        const raw = await rawRequest<Record<string, unknown>[]>(`/stations/${stationId}/pins`);
+        return (Array.isArray(raw) ? raw : []).map((item) => {
+          const postCode = String(item.post_code ?? '');
+          const pid = String(item.personnel_id ?? '');
+          return {
+            station_id: Number(item.station_id ?? stationId),
+            post_code: postCode,
+            post_label: String(item.post_label ?? postCode.replace(/_/g, ' ')),
+            personnel_id: pid,
+            officer_label: String(item.officer_label ?? item.label ?? pid),
+            role: (item.role === 'ROTATING' ? 'ROTATING' : 'ANCHOR') as ContinuityPin['role'],
+            ord: Number(item.ord ?? 1),
+          };
+        });
+      },
       () => demoPins.filter((p) => p.station_id === stationId),
     );
   },
@@ -1190,6 +1211,7 @@ export const api = {
         return {
           personnel_id: String(raw.personnel_id ?? personnelId),
           su_28d: Number(raw.su_28d ?? 0),
+          hours_28d: typeof raw.hours_28d === 'number' ? raw.hours_28d : undefined,
           nights_28d: Number(raw.nights_28d ?? 0),
           consec_nights: consec,
           station_median_su: Number(raw.station_median_su ?? 0),
@@ -1469,13 +1491,49 @@ export const api = {
     };
   },
 
-  // Rosters
-  async generateRoster(stationId: number, startDate: string, period: Roster['period'] = 'WEEKLY'): Promise<Roster> {
+  // Rosters & Generation Studio
+  async getGenerationOptions(
+    stationId: number,
+    startDate: string,
+    period: Roster['period'] = 'WEEKLY',
+  ): Promise<GenerationOptionsResponse> {
+    return rawRequest<GenerationOptionsResponse>(
+      `/rosters/generation-options?station_id=${stationId}&start_date=${encodeURIComponent(startDate)}&period=${encodeURIComponent(period)}`,
+    );
+  },
+
+  async previewRoster(payload: {
+    station_id: number;
+    start_date: string;
+    end_date?: string;
+    period: Roster['period'];
+    holidays?: string[];
+    options?: GenerationOptionsPayload;
+  }): Promise<RosterPreviewResult> {
+    return rawRequest<RosterPreviewResult>('/rosters/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async generateRoster(
+    stationId: number,
+    startDate: string,
+    period: Roster['period'] = 'WEEKLY',
+    extra?: { end_date?: string; holidays?: string[]; options?: GenerationOptionsPayload },
+  ): Promise<Roster> {
     return withFallback(
       async () => {
         const raw = await rawRequest<Record<string, unknown>>('/rosters/generate', {
           method: 'POST',
-          body: JSON.stringify({ station_id: stationId, period, start_date: startDate }),
+          body: JSON.stringify({
+            station_id: stationId,
+            period,
+            start_date: startDate,
+            ...(extra?.end_date ? { end_date: extra.end_date } : {}),
+            ...(extra?.holidays ? { holidays: extra.holidays } : {}),
+            ...(extra?.options ? { options: extra.options } : {}),
+          }),
         });
         return normalizeRoster(raw);
       },
@@ -1527,13 +1585,43 @@ export const api = {
     );
   },
 
-  async getSlotCandidates(slotId: string): Promise<CandidateOption[]> {
+  async getSlotExplanations(rosterId: string, slotId: string): Promise<SlotExplanationsResponse> {
+    return rawRequest<SlotExplanationsResponse>(
+      `/rosters/${encodeURIComponent(rosterId)}/explanations?slot_id=${encodeURIComponent(slotId)}`,
+    );
+  },
+
+  async getOfficerExplanations(rosterId: string, personnelId: string): Promise<OfficerExplanationResponse> {
+    return rawRequest<OfficerExplanationResponse>(
+      `/rosters/${encodeURIComponent(rosterId)}/explanations?personnel_id=${encodeURIComponent(personnelId)}`,
+    );
+  },
+
+  async getRosterOfficerSummaries(
+    rosterId: string,
+  ): Promise<{ roster_id: number; fairness_preset: string; officers: RosterOfficerSummaryItem[] }> {
+    return rawRequest<{ roster_id: number; fairness_preset: string; officers: RosterOfficerSummaryItem[] }>(
+      `/rosters/${encodeURIComponent(rosterId)}/explanations`,
+    );
+  },
+
+  async getSlotCandidates(
+    slotId: string,
+    opts?: { excludePersonnelId?: string; memberRole?: string },
+  ): Promise<CandidateOption[]> {
     return withFallback(
       async () => {
-        const raw = await rawRequest<unknown>(`/slots/${slotId}/candidates`);
+        const qs = new URLSearchParams();
+        if (opts?.excludePersonnelId) qs.set('exclude_personnel_id', opts.excludePersonnelId);
+        if (opts?.memberRole) qs.set('member_role', opts.memberRole);
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const raw = await rawRequest<unknown>(`/slots/${slotId}/candidates${suffix}`);
         return normalizeCandidates(raw);
       },
-      () => DEMO_CANDIDATES,
+      () =>
+        opts?.excludePersonnelId
+          ? DEMO_CANDIDATES.filter((c) => c.personnel_id !== opts.excludePersonnelId)
+          : DEMO_CANDIDATES,
     );
   },
 
@@ -1557,6 +1645,7 @@ export const api = {
           headers: { 'If-Match': String(version) },
           body: JSON.stringify({
             ...payload,
+            version,
             slot_id: Number(payload.slot_id),
           }),
         });
@@ -2149,6 +2238,8 @@ export const api = {
         if (rawStation && rawStation !== 'ALL' && /^\d+$/.test(rawStation)) {
           qs.set('station_id', rawStation);
         }
+        if (params.from_date) qs.set('from_date', params.from_date);
+        if (params.to_date) qs.set('to_date', params.to_date);
         const raw = await rawRequest<Record<string, unknown>>(`/reports/${code}?${qs.toString()}`, {
           method: 'POST',
         });
@@ -2200,6 +2291,30 @@ export const api = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+
+  async updateStationCases(
+    stationId: number,
+    onDate: string,
+    counts: Record<string, number>,
+  ): Promise<{ ok: boolean }> {
+    return withFallback(
+      () =>
+        rawRequest<{ ok: boolean }>(`/stations/${stationId}/cases`, {
+          method: 'PUT',
+          body: JSON.stringify({ on_date: onDate, counts }),
+        }),
+      () => {
+        demoBoard = {
+          ...demoBoard,
+          cases: demoBoard.cases.map((c) => ({
+            ...c,
+            n: counts[c.head] ?? c.n,
+          })),
+        };
+        return { ok: true };
+      },
+    );
   },
 
   // Audit
@@ -2264,26 +2379,52 @@ export const api = {
               ? (item.payload as Record<string, unknown>)
               : {};
           const rawKind = String(item.kind ?? 'ROSTER_PUBLISHED').toUpperCase();
-          const kind: NotificationItem['kind'] =
-            rawKind === 'ROSTER_PUBLISHED' ||
-            rawKind === 'DUTY_CHANGED' ||
-            rawKind === 'DOMINO_ALERT' ||
-            rawKind === 'SHORTAGE' ||
-            rawKind === 'APPROVAL' ||
-            rawKind === 'REMINDER' || rawKind.startsWith('INCIDENT_')
-              ? rawKind as NotificationItem['kind']
-              : 'ROSTER_PUBLISHED';
+          const kind = (rawKind || 'ROSTER_PUBLISHED') as NotificationItem['kind'];
+          const prettyKind = rawKind
+            .toLowerCase()
+            .split('_')
+            .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+            .join(' ');
+          const rawBody =
+            item.body ??
+            payload.message ??
+            payload.body ??
+            (payload.incident_id
+              ? `Assigned to incident #${String(payload.incident_id).slice(0, 8)}`
+              : rawKind === 'LEAVE_APPROVED'
+                ? 'Your leave request has been approved by command.'
+                : rawKind === 'LEAVE_REJECTED'
+                  ? 'Your leave request was not approved.'
+                  : '');
           return {
             id: String(item.id ?? `n-${idx}`),
             kind,
-            title: String(item.title ?? payload.title ?? rawKind.replace(/_/g, ' ')),
-            body: String(item.body ?? payload.message ?? payload.body ?? (payload.incident_id ? 'Incident ' + String(payload.incident_id).slice(0, 8) : '')),
+            title: String(item.title ?? payload.title ?? prettyKind),
+            body: String(rawBody),
             created_at: String(item.created_at ?? '').slice(0, 16).replace('T', ' '),
             read: Boolean(item.read ?? item.read_at),
           };
         });
       },
       () => demoNotifications,
+    );
+  },
+
+  async getSmsMode(): Promise<{ enabled: boolean }> {
+    return withFallback(
+      () => rawRequest<{ enabled: boolean }>('/notifications/sms/mode'),
+      () => ({ enabled: false }),
+    );
+  },
+
+  async setSmsMode(enabled: boolean): Promise<{ enabled: boolean }> {
+    return withFallback(
+      () =>
+        rawRequest<{ enabled: boolean }>('/notifications/sms/mode', {
+          method: 'POST',
+          body: JSON.stringify({ enabled }),
+        }),
+      () => ({ enabled }),
     );
   },
 

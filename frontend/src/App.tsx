@@ -49,6 +49,11 @@ const AuthenticatedApp: React.FC = () => {
   );
   const [sharedBoard, setSharedBoard] = useState<StationBoard | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [smsLiveArmed, setSmsLiveArmed] = useState(false);
+  const [smsToast, setSmsToast] = useState<string | null>(null);
+  const canArmSms = Boolean(
+    user && ['SYSADMIN', 'SP', 'DYSP', 'SHO', 'ACTING_PSI', 'SW'].includes(user.role),
+  );
 
   useEffect(() => {
     if (user) {
@@ -75,9 +80,72 @@ const AuthenticatedApp: React.FC = () => {
   }, [user, loadMeta]);
 
   useEffect(() => {
-    if (user && workspace === 'board') {
-      api.getStationBoard(stationId, boardDate).then(setSharedBoard);
+    if (!canArmSms) {
+      setSmsLiveArmed(false);
+      return;
     }
+    let alive = true;
+    api
+      .getSmsMode()
+      .then((res) => {
+        if (alive) setSmsLiveArmed(Boolean(res.enabled));
+      })
+      .catch(() => {
+        if (alive) setSmsLiveArmed(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [canArmSms, user?.id]);
+
+  useEffect(() => {
+    if (!canArmSms) return;
+    let toastTimer: number | undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.shiftKey || (e.code !== 'Digit1' && e.code !== 'Digit0')) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      const enable = e.code === 'Digit1';
+      void api
+        .setSmsMode(enable)
+        .then((res) => {
+          const armed = Boolean(res.enabled);
+          setSmsLiveArmed(armed);
+          const msg = armed ? 'SMS Live Mode ON (Shift+0 to stop)' : 'SMS Live Mode OFF';
+          setSmsToast(msg);
+          if (toastTimer) window.clearTimeout(toastTimer);
+          toastTimer = window.setTimeout(() => setSmsToast(null), 3500);
+        })
+        .catch(() => {
+          setSmsToast('Unable to toggle SMS Live Mode');
+          if (toastTimer) window.clearTimeout(toastTimer);
+          toastTimer = window.setTimeout(() => setSmsToast(null), 3000);
+        });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (toastTimer) window.clearTimeout(toastTimer);
+    };
+  }, [canArmSms]);
+
+  useEffect(() => {
+    if (!user || workspace !== 'board') return;
+    const loadBoard = () => {
+      api.getStationBoard(stationId, boardDate).then(setSharedBoard);
+    };
+    loadBoard();
+    window.addEventListener('df:refresh', loadBoard);
+    return () => window.removeEventListener('df:refresh', loadBoard);
   }, [user, workspace, stationId, boardDate]);
 
   const { status: sseStatus, lastSyncedAt } = useSSE(Boolean(user), () => {
@@ -134,6 +202,7 @@ const AuthenticatedApp: React.FC = () => {
         onMarkRead={handleMarkRead}
         syncStatus={sseStatus}
         lastSyncedAt={lastSyncedAt}
+        smsLiveArmed={smsLiveArmed}
       >
         <Suspense fallback={<WorkspaceFallback />}>
           {activeWorkspace === 'station' && <StationWorkspace stationId={stationId} />}
@@ -152,6 +221,14 @@ const AuthenticatedApp: React.FC = () => {
         </Suspense>
       </AppShell>
       <EntityDetailDrawer />
+      {smsToast && (
+        <div
+          role="status"
+          className="no-print fixed bottom-4 right-4 z-[70] rounded-lg border border-navy-800 bg-navy-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xl"
+        >
+          {smsToast}
+        </div>
+      )}
     </EntityInspectorProvider>
   );
 };

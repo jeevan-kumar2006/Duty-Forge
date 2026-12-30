@@ -1,6 +1,8 @@
-import React, { useMemo } from 'react';
-import { Printer } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, Edit3, Printer, X } from 'lucide-react';
 import type { StationBoard, BoardBucketGroup } from '../types/api';
+import { api } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
 import { Button } from '../components/ui';
 import { PersonnelLink, StationLink } from '../components/EntityPreview';
@@ -47,7 +49,32 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
   onDateChange,
   stationSelector,
 }) => {
+  const { user } = useAuth();
   const { lang, t } = useI18n();
+  const canEditCases = Boolean(
+    user && ['SW', 'ASW', 'SHO', 'ACTING_PSI', 'SYSADMIN'].includes(user.role),
+  );
+  const [editingCases, setEditingCases] = useState(false);
+  const [savingCases, setSavingCases] = useState(false);
+  const [caseDraft, setCaseDraft] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    const map: Record<string, number> = {};
+    for (const c of board.cases) map[c.head] = c.n;
+    setCaseDraft(map);
+    setEditingCases(false);
+  }, [board.station_id, board.date, board.cases]);
+
+  const handleSaveCases = async () => {
+    setSavingCases(true);
+    try {
+      await api.updateStationCases(board.station_id, board.date, caseDraft);
+      setEditingCases(false);
+      window.dispatchEvent(new Event('df:refresh'));
+    } finally {
+      setSavingCases(false);
+    }
+  };
 
   const totals = useMemo(
     () =>
@@ -153,8 +180,41 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-12 border-b border-slate-900 p6-top-grid">
           {/* Left: Case Heads */}
           <div className="md:col-span-4 border-b md:border-b-0 md:border-r border-slate-900">
-            <div className="bg-slate-100 border-b border-slate-700 px-2 py-1 text-[11px] font-bold text-center">
-              ದಾಖಲಾದ ಪ್ರಕರಣಗಳ ವಿವರ
+            <div className="bg-slate-100 border-b border-slate-700 px-2 py-1 text-[11px] font-bold flex items-center justify-between gap-1">
+              <span className="flex-1 text-center">ದಾಖಲಾದ ಪ್ರಕರಣಗಳ ವಿವರ</span>
+              {canEditCases && !editingCases && (
+                <button
+                  type="button"
+                  onClick={() => setEditingCases(true)}
+                  className="no-print inline-flex items-center gap-0.5 text-[10px] font-semibold text-navy-800 hover:underline"
+                  title="Edit daily case counts"
+                >
+                  <Edit3 className="w-3 h-3" />
+                  Edit
+                </button>
+              )}
+              {canEditCases && editingCases && (
+                <span className="no-print inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={savingCases}
+                    onClick={() => void handleSaveCases()}
+                    className="inline-flex items-center gap-0.5 rounded bg-navy-900 text-white px-1.5 py-0.5 text-[10px]"
+                  >
+                    <Check className="w-3 h-3" />
+                    {savingCases ? '…' : 'Save'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingCases}
+                    onClick={() => setEditingCases(false)}
+                    className="inline-flex items-center rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] text-slate-700"
+                    aria-label="Cancel editing cases"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              )}
             </div>
             <table className="w-full text-[11px] border-collapse tabular-nums">
               <tbody>
@@ -163,7 +223,26 @@ export const BalabalaBoard: React.FC<BalabalaBoardProps> = ({
                     <td className="px-2 py-0.5 font-semibold border-r border-slate-300 w-24">
                       {c.head.replace('_', ' ')}-
                     </td>
-                    <td className="px-2 py-0.5 font-bold text-right">{c.n}</td>
+                    <td className="px-2 py-0.5 font-bold text-right">
+                      {editingCases ? (
+                        <input
+                          type="number"
+                          min={0}
+                          max={999}
+                          aria-label={`${c.head} count`}
+                          value={caseDraft[c.head] ?? 0}
+                          onChange={(e) =>
+                            setCaseDraft((prev) => ({
+                              ...prev,
+                              [c.head]: Math.max(0, Number(e.target.value) || 0),
+                            }))
+                          }
+                          className="w-16 rounded border border-navy-400 px-1.5 py-0 text-right font-bold text-[11px] bg-white"
+                        />
+                      ) : (
+                        c.n
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

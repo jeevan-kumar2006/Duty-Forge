@@ -8,6 +8,7 @@ from . import (
     fairness,
     gates,
     harvest,
+    narrator,
     pairing,
     passes,
     rules,
@@ -19,6 +20,7 @@ from .bitsets import BitsetIndex, build_bitset_index
 from .conservation import STATUS_TO_BUCKET, bucket_for_status, check_conservation, detect_drifts
 from .domino import domino as solve_domino, domino_preview
 from .explain import build_assign_explain, build_unfilled_funnel
+from .narrator import build_proposal_evaluations
 from .fairness import ScoredCandidate, gini, score_candidates
 from .gates import (
     GATE_IDS,
@@ -79,6 +81,7 @@ from .types import (
     RosterMetrics,
     RosterProposal,
     ShockReport,
+    SlotOfficerEvaluation,
     SlotSpec,
     StationSnapshot,
     StatusDelta,

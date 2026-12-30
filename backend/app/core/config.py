@@ -28,7 +28,9 @@ def _resolve_database_url() -> str:
 class Settings:
     app_name: str = "Duty Forge — Shivamogga District Police HRMS"
     api_prefix: str = "/api/v1"
-    environment: str = field(default_factory=lambda: os.getenv("ENVIRONMENT", "development"))
+    environment: str = field(
+        default_factory=lambda: (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development").strip().lower()
+    )
     database_url: str = field(default_factory=_resolve_database_url)
     jwt_secret: str = field(
         default_factory=lambda: os.getenv(
@@ -64,6 +66,23 @@ class Settings:
     seed_default_password: str = field(
         default_factory=lambda: os.getenv("SEED_DEFAULT_PASSWORD", "Demo@2026")
     )
+    sms_provider: str = field(default_factory=lambda: os.getenv("SMS_PROVIDER", "simulated"))
+    textbee_api_key: str = field(default_factory=lambda: os.getenv("TEXTBEE_API_KEY", ""))
+    textbee_device_id: str = field(default_factory=lambda: os.getenv("TEXTBEE_DEVICE_ID", ""))
+    textbee_sim_slot: str = field(default_factory=lambda: os.getenv("TEXTBEE_SIM_SLOT", ""))
+    textbee_dry_run: bool = field(
+        default_factory=lambda: os.getenv("TEXTBEE_DRY_RUN", "true").strip().lower() != "false"
+    )
+    textbee_daily_cap: int = field(
+        default_factory=lambda: int(os.getenv("TEXTBEE_DAILY_CAP", "40"))
+    )
+    textbee_allowed_phones: List[str] = field(
+        default_factory=lambda: [
+            p.strip()
+            for p in os.getenv("TEXTBEE_ALLOWED_PHONES", "").split(",")
+            if p.strip()
+        ]
+    )
 
     @property
     def is_postgres(self) -> bool:
@@ -72,6 +91,28 @@ class Settings:
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
+
+    def validate_production_security(self) -> None:
+        """Fail closed when running in production with default or weak secrets."""
+        env = (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or self.environment).strip().lower()
+        if env != "production":
+            return
+        jwt_val = os.getenv("JWT_SECRET", self.jwt_secret)
+        pii_val = os.getenv("PII_ENC_KEY", self.pii_enc_key)
+        if (
+            not jwt_val
+            or len(jwt_val) < 32
+            or "change-in-production" in jwt_val
+            or "dev-jwt" in jwt_val
+        ):
+            raise RuntimeError("APP_ENV=production requires a strong JWT_SECRET (>=32 chars, non-default).")
+        if (
+            not pii_val
+            or len(pii_val) < 32
+            or "change-in-production" in pii_val
+            or "dev-pii" in pii_val
+        ):
+            raise RuntimeError("APP_ENV=production requires a strong PII_ENC_KEY (>=32 chars, non-default).")
 
 
 settings = Settings()

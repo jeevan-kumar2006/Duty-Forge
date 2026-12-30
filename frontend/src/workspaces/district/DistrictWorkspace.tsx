@@ -1,17 +1,45 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, MapPinned, ShieldCheck } from 'lucide-react';
-import type { DistrictStationSummary } from '../../types/api';
+import {
+  AlertTriangle,
+  BarChart3,
+  Building2,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  MapPinned,
+  ShieldCheck,
+} from 'lucide-react';
+import type {
+  DistrictStationSummary,
+  ForensicBurdenPoint,
+  ForensicFlag,
+  ReasonCluster,
+  ReportJob,
+  ShortageRow,
+} from '../../types/api';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useI18n } from '../../i18n';
-import { Badge, Card, StatTile, Tabs } from '../../components/ui';
-import { StationLink } from '../../components/EntityPreview';
+import { Badge, Button, Card, StatTile, Tabs } from '../../components/ui';
+import { PersonnelLink, StationLink } from '../../components/EntityPreview';
 import { summaryToPreviewSeed } from '../../context/EntityInspectorContext';
 import { GiniIndicator } from '../../components/Charts';
 import { ResponseDesk } from '../../features/incidents/ResponseDesk';
 import { SpecialDeploymentPanel } from './SpecialDeploymentPanel';
 
-type Tab = 'grid' | 'map' | 'deployment';
+type Tab = 'grid' | 'map' | 'deployment' | 'analytics' | 'reports';
+
+const REPORT_ITEMS: { code: ReportJob['code']; title: string; desc: string }[] = [
+  { code: 'R1', title: 'R1 · Strength Report', desc: 'Station-wise and rank-wise sanctioned, actual, and vacant strength.' },
+  { code: 'R2', title: 'R2 · Duty Rosters', desc: 'Daily, weekly, and monthly rosters with approval state and version.' },
+  { code: 'R3', title: 'R3 · Personnel Duty History', desc: 'Historical assignments, shift timings, and duty completion records.' },
+  { code: 'R4', title: 'R4 · Leave & Attendance', desc: 'Leave requests, approvals, balances, and daily roll-call attendance.' },
+  { code: 'R5', title: 'R5 · Workload Distribution', desc: '28-day duty load, night shifts, and station workload balance.' },
+  { code: 'R6', title: 'R6 · Repeated Duty Assignments', desc: 'Officers assigned repeatedly to the same duty template.' },
+  { code: 'R7', title: 'R7 · Shortages & Unfilled Duties', desc: 'Unfilled slots, dominant blocking gates, and root causes.' },
+  { code: 'R8', title: 'R8 · Manual Overrides & Reasons', desc: 'Manual roster modifications, authorizing officer, and logged justifications.' },
+  { code: 'R9', title: 'R9 · Emergency Deployments', desc: 'Incident response assignments, statuses, and response timelines.' },
+];
 
 export const DistrictWorkspace: React.FC = () => {
   const { user } = useAuth();
@@ -22,6 +50,21 @@ export const DistrictWorkspace: React.FC = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
+
+  // Analytics state (shortages, workload burden, override flags & clusters)
+  const [shortages, setShortages] = useState<ShortageRow[]>([]);
+  const [burden, setBurden] = useState<ForensicBurdenPoint[]>([]);
+  const [flags, setFlags] = useState<ForensicFlag[]>([]);
+  const [clusters, setClusters] = useState<ReasonCluster[]>([]);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+
+  // Reports state (R1–R9 CSV & A4 PDF)
+  const [reportStation, setReportStation] = useState<string>('ALL');
+  const [reportFrom, setReportFrom] = useState<string>('');
+  const [reportTo, setReportTo] = useState<string>('');
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [recentJobs, setRecentJobs] = useState<ReportJob[]>([]);
+  const [reportMsg, setReportMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -54,6 +97,60 @@ export const DistrictWorkspace: React.FC = () => {
     };
   }, [user, retry]);
 
+  useEffect(() => {
+    if (tab !== 'analytics') return;
+    let alive = true;
+    setLoadingAnalytics(true);
+    Promise.all([
+      api.getShortages().catch(() => []),
+      api.getForensicsBurden().catch(() => []),
+      api.getForensicsFlags().catch(() => []),
+      api.getForensicsClusters().catch(() => []),
+    ])
+      .then(([sh, bd, fl, cl]) => {
+        if (!alive) return;
+        setShortages(sh);
+        setBurden(bd);
+        setFlags(fl);
+        setClusters(cl);
+      })
+      .finally(() => {
+        if (alive) setLoadingAnalytics(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tab]);
+
+  const handleExportReport = async (code: ReportJob['code'], fmt: 'csv' | 'pdf') => {
+    const key = `${code}-${fmt}`;
+    setExportingKey(key);
+    setReportMsg(null);
+    try {
+      const params: Record<string, string> = {};
+      if (reportStation !== 'ALL') params.station_id = reportStation;
+      if (reportFrom) params.from_date = reportFrom;
+      if (reportTo) params.to_date = reportTo;
+      const job = await api.exportReport(code, fmt, params);
+      setRecentJobs((prev) => [job, ...prev.slice(0, 7)]);
+      if (job.download_url) {
+        const ext = job.fmt === 'pdf' ? 'pdf' : job.fmt === 'html' ? 'html' : 'csv';
+        await api.downloadReportFile(job.download_url, `${code}_${new Date().toISOString().slice(0, 10)}.${ext}`);
+      }
+      setReportMsg({
+        kind: 'ok',
+        text: `${code} (${job.fmt.toUpperCase()}) generated and downloaded.`,
+      });
+    } catch (err) {
+      setReportMsg({
+        kind: 'err',
+        text: err instanceof Error ? err.message : `Failed to export ${code}.`,
+      });
+    } finally {
+      setExportingKey(null);
+    }
+  };
+
   const totals = stations.reduce(
     (acc, s) => ({
       sanctioned: acc.sanctioned + s.sanctioned,
@@ -81,6 +178,16 @@ export const DistrictWorkspace: React.FC = () => {
       label: lang === 'kn' ? 'ವಿಶೇಷ ನಿಯೋಜನೆ' : 'Special Deployment',
       icon: <ShieldCheck className="w-3.5 h-3.5" />,
     },
+    {
+      key: 'analytics',
+      label: lang === 'kn' ? 'ವಿಶ್ಲೇಷಣೆ' : 'Workload & Overrides',
+      icon: <BarChart3 className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'reports',
+      label: lang === 'kn' ? 'R1–R9 ವರದಿಗಳು' : 'Reports (R1–R9)',
+      icon: <FileText className="w-3.5 h-3.5" />,
+    },
   ];
 
   return (
@@ -98,7 +205,7 @@ export const DistrictWorkspace: React.FC = () => {
       </div>
 
       {/* Sub-tabs */}
-      <div className="border-b border-slate-200 pb-2">
+      <div className="border-b border-slate-200 pb-2 overflow-x-auto">
         <Tabs items={tabs} activeKey={tab} onChange={setTab} ariaLabel={t('nav.district')} />
       </div>
 
@@ -114,6 +221,238 @@ export const DistrictWorkspace: React.FC = () => {
       )}
 
       {tab === 'deployment' && <SpecialDeploymentPanel stations={stations} />}
+
+      {tab === 'analytics' && (
+        <div className="space-y-4">
+          {loadingAnalytics ? (
+            <div className="p-4 text-xs text-slate-500">Loading workload, shortage, and override analytics…</div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                <Card
+                  title="Station Shortages & Unfilled Duties"
+                  subtitle="Stations with active staffing deficits or unfilled duty slots."
+                  bodyClassName="p-0"
+                >
+                  {shortages.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-500">No active shortages reported across authorized stations.</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200">
+                          <tr>
+                            <th className="py-2 px-3">Station</th>
+                            <th className="py-2 px-3">Date / Post</th>
+                            <th className="py-2 px-3">Cause</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {shortages.slice(0, 20).map((s, idx) => (
+                            <tr key={`${s.station_id}-${idx}`}>
+                              <td className="py-2 px-3 font-semibold text-navy-900">{s.station_name}</td>
+                              <td className="py-2 px-3 tabular-nums text-slate-700">{s.block} · {s.rank} (−{s.deficit})</td>
+                              <td className="py-2 px-3"><Badge tone="warning">{s.dominant_cause}</Badge></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Card>
+
+                <Card
+                  title="Override Advisory Flags"
+                  subtitle="Workload imbalance, repeated relief, and beneficiary concentration flags (configured via station radar rules)."
+                >
+                  {flags.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-500">No override anomaly flags in the current 60-day window.</div>
+                  ) : (
+                    <div className="space-y-2">
+                      {flags.slice(0, 10).map((f) => (
+                        <div key={f.id} className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-navy-900 flex items-center gap-2">
+                              <span>{f.kind.replace(/_/g, ' ')}</span>
+                              <Badge tone="warning">{f.station_name}</Badge>
+                            </div>
+                            <p className="text-slate-700 mt-0.5">{f.detail}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                <Card
+                  title="Override Burden Balance (60 Days)"
+                  subtitle="Net duty load added vs. removed via manual overrides per officer."
+                  bodyClassName="p-0"
+                >
+                  {burden.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-500">No manual overrides recorded in the last 60 days.</div>
+                  ) : (
+                    <div className="overflow-x-auto max-h-72 overflow-y-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200 sticky top-0">
+                          <tr>
+                            <th className="py-2 px-3">Officer</th>
+                            <th className="py-2 px-3 text-right">Removed</th>
+                            <th className="py-2 px-3 text-right">Added</th>
+                            <th className="py-2 px-3 text-right">Net SU</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 tabular-nums">
+                          {burden.slice(0, 25).map((b) => (
+                            <tr key={b.personnel_id}>
+                              <td className="py-2 px-3 font-medium">
+                                <PersonnelLink personnelId={b.personnel_id} label={b.label} />
+                              </td>
+                              <td className="py-2 px-3 text-right text-emerald-700">−{b.su_removed.toFixed(1)}</td>
+                              <td className="py-2 px-3 text-right text-rose-700">+{b.su_added.toFixed(1)}</td>
+                              <td className="py-2 px-3 text-right font-bold text-navy-900">{b.net_burden.toFixed(1)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Card>
+
+                <Card
+                  title="Override Reason Patterns"
+                  subtitle="Grouped manual override justifications across authorized stations."
+                >
+                  {clusters.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-500">Not enough override entries to group reason patterns yet.</div>
+                  ) : (
+                    <div className="space-y-2 text-xs">
+                      {clusters.map((cl) => (
+                        <div key={cl.cluster_id} className="rounded-lg border border-slate-200 p-3 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-navy-900 truncate">{cl.label}</div>
+                            {cl.examples[0] && (
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5">“{cl.examples[0]}”</div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {cl.label === 'VAGUE' && <Badge tone="warning">Vague</Badge>}
+                            <Badge tone="neutral">{cl.count} ({Math.round(cl.share_pct)}%)</Badge>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'reports' && (
+        <div className="space-y-4">
+          {reportMsg && (
+            <div
+              role="status"
+              className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${
+                reportMsg.kind === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-rose-50 border-rose-200 text-rose-900'
+              }`}
+            >
+              {reportMsg.text}
+            </div>
+          )}
+
+          <Card
+            title="Report Filters"
+            subtitle="Scope exports by station and optional date range before generating CSV or A4 PDF."
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Station</label>
+                <select
+                  value={reportStation}
+                  onChange={(e) => setReportStation(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2"
+                >
+                  <option value="ALL">All Authorized Stations</option>
+                  {stations.map((s) => (
+                    <option key={s.station_id} value={String(s.station_id)}>
+                      {lang === 'kn' ? s.name_kn : s.name_en}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">From Date (Optional)</label>
+                <input
+                  type="date"
+                  value={reportFrom}
+                  onChange={(e) => setReportFrom(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">To Date (Optional)</label>
+                <input
+                  type="date"
+                  value={reportTo}
+                  onChange={(e) => setReportTo(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 tabular-nums"
+                />
+              </div>
+            </div>
+          </Card>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {REPORT_ITEMS.map((item) => (
+              <Card key={item.code} title={item.title} subtitle={item.desc}>
+                <div className="flex items-center gap-2 pt-1">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={exportingKey !== null}
+                    onClick={() => void handleExportReport(item.code, 'csv')}
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    {exportingKey === `${item.code}-csv` ? 'Exporting…' : 'CSV'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={exportingKey !== null}
+                    onClick={() => void handleExportReport(item.code, 'pdf')}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {exportingKey === `${item.code}-pdf` ? 'Generating…' : 'A4 PDF'}
+                  </Button>
+                </div>
+              </Card>
+            ))}
+          </div>
+
+          {recentJobs.length > 0 && (
+            <Card title="Recent Exports" bodyClassName="p-0">
+              <div className="divide-y divide-slate-100 text-xs">
+                {recentJobs.map((j) => (
+                  <div key={j.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-bold text-navy-900">{j.code}</span>{' '}
+                      <span className="text-slate-600">{j.title_en}</span>
+                      <span className="ml-2 font-mono text-[10px] text-slate-400">SHA256: {j.sha256.slice(0, 12)}</span>
+                    </div>
+                    <Badge tone="navy">{j.fmt.toUpperCase()}</Badge>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
 
       {tab === 'grid' &&
         (loading ? (

@@ -40,7 +40,8 @@ async def test_dispatch_drill(client, db_session):
     options = (await client.get(path + "/candidates", headers=sho, params=window)).json()
     eligible = [p for p in options if not p["conflict"]]
     assert eligible and len(eligible) < len(options)
-    body = dict(window, expected_version=1, responder_id=eligible[0]["id"])
+    target_pc = next((p for p in eligible if "1074" in p["name"]), eligible[0])
+    body = dict(window, expected_version=1, responder_id=target_pc["id"])
     results = await asyncio.gather(*(
         client.post(base + "/" + key + "/assign", headers=h, json=dict(body, client_request_id="assign"))
         for key, h in [(iid, sp), (second, sho)]))

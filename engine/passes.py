@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 
 from .conservation import bucket_for_status, check_conservation
 from .explain import build_assign_explain, build_unfilled_funnel
+from .narrator import build_proposal_evaluations
 from .fairness import ScoredCandidate, gini, score_candidates
 from .gates import check_gates, first_failing_gate
 from .pairing import (
@@ -437,7 +438,7 @@ def _commit_solo_assign(
         buckets[(o.id, blk.id)] = BUCKET_ACTIVE
 
 
-def generate(snap: StationSnapshot) -> RosterProposal:
+def generate(snap: StationSnapshot, *, include_evaluations: bool = False) -> RosterProposal:
     """Generate a deterministic, explainable RosterProposal for a StationSnapshot.
 
     Pass order per chronological block:
@@ -822,7 +823,7 @@ def generate(snap: StationSnapshot) -> RosterProposal:
     proposal_hash = _compute_proposal_hash(
         assignments, unfilled, buckets, snapshot_hash, snap.rule_config_version
     )
-    return RosterProposal(
+    proposal = RosterProposal(
         station_id=snap.station_id,
         assignments=tuple(assignments),
         unfilled=tuple(unfilled),
@@ -835,6 +836,23 @@ def generate(snap: StationSnapshot) -> RosterProposal:
         snapshot_hash=snapshot_hash,
         publishable=conservation.ok,
     )
+    if include_evaluations:
+        evals = build_proposal_evaluations(snap, proposal, state=state)
+        return RosterProposal(
+            station_id=proposal.station_id,
+            assignments=proposal.assignments,
+            unfilled=proposal.unfilled,
+            buckets=proposal.buckets,
+            conservation=proposal.conservation,
+            metrics=proposal.metrics,
+            hash=proposal.hash,
+            engine_version=proposal.engine_version,
+            rule_config_version=proposal.rule_config_version,
+            snapshot_hash=proposal.snapshot_hash,
+            publishable=proposal.publishable,
+            evaluations=evals,
+        )
+    return proposal
 
 
 def replacements(

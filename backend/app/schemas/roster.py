@@ -115,7 +115,7 @@ class DutyRequirementIn(BaseModel):
     headcount: int = Field(default=1, ge=1, le=20)
     priority: int = 50
     location: Optional[str] = None
-    rank_mix: Optional[List[str]] = None
+    rank_mix: Optional[Any] = None
     skill_overrides: Optional[List[str]] = None
     holidays: Optional[List[str]] = None
 
@@ -127,7 +127,7 @@ class DutyRequirementUpdate(BaseModel):
     headcount: Optional[int] = Field(default=None, ge=1, le=20)
     priority: Optional[int] = None
     location: Optional[str] = None
-    rank_mix: Optional[List[str]] = None
+    rank_mix: Optional[Any] = None
     skill_overrides: Optional[List[str]] = None
     holidays: Optional[List[str]] = None
     cancelled: Optional[bool] = None
@@ -138,17 +138,28 @@ class DutyRequirementDuplicate(BaseModel):
     end_date: date
 
 
+class GenerationOptionsPayload(BaseModel):
+    fairness_preset: Literal["BALANCED", "MINIMIZE_NIGHTS", "STRICT_ROTATION", "EXPERIENCE_FIRST"] = "BALANCED"
+    include_templates: Optional[List[str]] = None
+    template_headcount_overrides: Dict[str, int] = Field(default_factory=dict)
+    rule_overrides: Dict[str, Any] = Field(default_factory=dict)
+    excluded_officer_ids: List[str] = Field(default_factory=list)
+    save_rules_as_default: bool = False
+
+
 class RosterGenerateRequest(BaseModel):
     station_id: int
     period: Literal["DAILY", "WEEKLY", "MONTHLY"] = "WEEKLY"
     start_date: date
     end_date: Optional[date] = None
     holidays: List[date] = Field(default_factory=list)
+    options: Optional[GenerationOptionsPayload] = None
 
 
 class RosterOverrideRequest(BaseModel):
     action: Literal["ADD", "REMOVE", "SWAP", "REPLACE", "FORCE_SOFT"]
     slot_id: int
+    version: Optional[int] = None
     removed_personnel: Optional[str] = None
     added_personnel: Optional[str] = None
     reason_code: str

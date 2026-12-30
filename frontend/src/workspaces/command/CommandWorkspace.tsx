@@ -3,7 +3,6 @@ import {
   Play,
   Pin,
   GitMerge,
-  AlertTriangle,
   CheckCircle2,
   ShieldX,
   Lock,
@@ -30,12 +29,13 @@ import { api, ApiError } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { Badge, Button, Card, StatTile, Tabs } from '../../components/ui';
 import { PersonnelLink } from '../../components/EntityPreview';
-import { DeploymentDonut, GiniIndicator, UnfilledFunnelChart } from '../../components/Charts';
-import { todayIst, addDaysIso } from '../../utils/date';
+import { DeploymentDonut, GiniIndicator } from '../../components/Charts';
+import { todayIst, addDaysIso, computePeriodEndIso } from '../../utils/date';
 import { WhyExplainDrawer } from './WhyExplainDrawer';
 import { OverrideModal } from './OverrideModal';
+import { RosterGeneratorModal } from './RosterGeneratorModal';
 
-type Tab = 'overview' | 'requirements' | 'roster' | 'unfilled' | 'approvals' | 'leaves' | 'settings';
+type Tab = 'overview' | 'requirements' | 'roster' | 'approvals' | 'leaves' | 'settings';
 
 interface CommandWorkspaceProps {
   stationId: number;
@@ -67,6 +67,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     location: '',
   });
   const [generating, setGenerating] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Why? drawer
@@ -214,16 +215,25 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     }
   };
 
-  const openOverride = async (a: RosterAssignment) => {
+  const openOverride = async (a: RosterAssignment, preferredOfficerId?: string) => {
     setOverrideTarget(a);
     setOverrideError(null);
     setForceSoft(false);
     setReasonText('');
     setCandidates([]);
     try {
-      const list = await api.getSlotCandidates(a.slot_id);
+      const rawList = await api.getSlotCandidates(a.slot_id, {
+        excludePersonnelId: a.personnel_id,
+        memberRole: a.member_role,
+      });
+      // P1-4: Never preselect or display the incumbent officer being replaced
+      const list = rawList.filter((c) => c.personnel_id !== a.personnel_id);
       setCandidates(list);
-      setChosenCandId(list.find((c) => c.eligible)?.personnel_id ?? list[0]?.personnel_id ?? '');
+      const preferred =
+        preferredOfficerId && list.some((c) => c.personnel_id === preferredOfficerId)
+          ? preferredOfficerId
+          : null;
+      setChosenCandId(preferred ?? list.find((c) => c.eligible)?.personnel_id ?? '');
     } catch (err) {
       setOverrideError({
         msg: err instanceof Error ? err.message : 'Unable to load replacement candidates.',
@@ -270,7 +280,13 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       });
       setRoster(updated);
       setOverrideTarget(null);
-      flash('ok', `Assignment updated (v${updated.version}). Affected officer will be notified.`);
+      window.dispatchEvent(new Event('df:refresh'));
+      flash(
+        'ok',
+        updated.state === 'PUBLISHED'
+          ? `Assignment updated (v${updated.version}). Strength Board & officer duties updated.`
+          : `Assignment updated in ${updated.state} v${updated.version}. Click "Publish Changes Now" to update the Strength Board & officers' duties.`,
+      );
     } catch (err) {
       if (err instanceof ApiError) {
         setOverrideError({ msg: err.message, hard: err.isSoftRule === false });
@@ -288,9 +304,31 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
     try {
       const updated = await api.transitionRoster(roster.id, action);
       setRoster(updated);
+      window.dispatchEvent(new Event('df:refresh'));
       flash('ok', `Roster status updated to ${updated.state} (v${updated.version}).`);
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Unable to update roster state.');
+    }
+  };
+
+  const handlePublishNow = async () => {
+    if (!roster || roster.state === 'PUBLISHED') return;
+    try {
+      let current = roster;
+      if (current.state === 'DRAFT') {
+        current = await api.transitionRoster(current.id, 'submit');
+      }
+      if (current.state === 'PROPOSED') {
+        current = await api.transitionRoster(current.id, 'approve');
+      }
+      if (current.state === 'APPROVED') {
+        current = await api.transitionRoster(current.id, 'publish');
+      }
+      setRoster(current);
+      window.dispatchEvent(new Event('df:refresh'));
+      flash('ok', `Roster v${current.version} published — Strength Board and Officers' My Duty are now updated.`);
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to publish roster changes.');
     }
   };
 
@@ -369,12 +407,6 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       badge: requirements.length || undefined,
     },
     { key: 'roster', label: t('nav.roster'), icon: <Layers className="w-3.5 h-3.5" /> },
-    {
-      key: 'unfilled',
-      label: t('nav.unfilled'),
-      icon: <AlertTriangle className="w-3.5 h-3.5" />,
-      badge: roster?.unfilled.length || undefined,
-    },
     { key: 'approvals', label: t('nav.approvals'), icon: <History className="w-3.5 h-3.5" /> },
     {
       key: 'leaves',
@@ -433,7 +465,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
               Revise Published
             </Button>
           )}
-          <Button variant="primary" size="sm" onClick={handleGenerate} disabled={generating}>
+          <Button variant="primary" size="sm" onClick={() => setStudioOpen(true)} disabled={generating}>
             <Play className="w-3.5 h-3.5" />
             {generating ? t('command.generating') : t('command.generateRoster')}
           </Button>
@@ -451,7 +483,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
               setReqForm((f) => ({
                 ...f,
                 start_date: startDate,
-                end_date: addDaysIso(startDate, period === 'DAILY' ? 0 : period === 'MONTHLY' ? 29 : 6),
+                end_date: computePeriodEndIso(startDate, period),
               }));
               setTab('requirements');
             }}
@@ -599,7 +631,7 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       )}
 
       {/* Empty Roster State */}
-      {!roster && (tab === 'overview' || tab === 'roster' || tab === 'unfilled' || tab === 'approvals') && (
+      {!roster && (tab === 'overview' || tab === 'roster' || tab === 'approvals') && (
         <Card
           title="No Roster Generated Yet"
           subtitle="Generate a deterministic weekly roster for this station using the pure rule engine (passes 0–4, gates G1–G14)."
@@ -709,6 +741,17 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
           }
           bodyClassName="p-0"
         >
+          {roster.state !== 'PUBLISHED' && (
+            <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+              <span>
+                <strong>Unpublished changes (v{roster.version} · {roster.state}):</strong> Publish this roster so edits appear on the Strength Board (ಬಲಾಬಲ) and Officers&apos; My Duty.
+              </span>
+              <Button size="sm" variant="primary" onClick={() => void handlePublishNow()}>
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Publish Changes Now
+              </Button>
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
@@ -848,37 +891,6 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
             </span>
           </div>
         </Card>
-      )}
-
-      {/* Unfilled Slots Root-Cause Funnel */}
-      {tab === 'unfilled' && roster && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {roster.unfilled.map((u) => (
-            <Card
-              key={u.slot_id}
-              title={
-                <span className="flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600" />
-                  <span>{u.tpl_name}</span>
-                  <Badge tone="danger">DOMINANT: {u.dominant_gate}</Badge>
-                </span>
-              }
-              subtitle={`${u.station_name ?? 'Station'} • ${u.date} • ${u.shift} • Criticality: ${u.criticality}`}
-            >
-              <UnfilledFunnelChart steps={u.funnel} />
-              <div className="mt-4 pt-3 border-t border-slate-100">
-                <div className="text-[11px] font-bold uppercase text-slate-500 mb-1.5">
-                  Actionable Suggestions
-                </div>
-                <ul className="space-y-1 text-xs text-slate-700 list-disc pl-4">
-                  {u.suggestions.map((s) => (
-                    <li key={s}>{s}</li>
-                  ))}
-                </ul>
-              </div>
-            </Card>
-          ))}
-        </div>
       )}
 
       {/* Approvals & Version Diff */}
@@ -1154,28 +1166,33 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
           </div>
 
           <div className="lg:col-span-5 space-y-4">
-            <Card title={t('command.continuityPins')} subtitle="Pass 1 Anchor Shield — pinned posts never rotated.">
+            <Card
+              title={t('command.continuityPins')}
+              subtitle="Specialist posts (Station Writer, CCTNS, Special Branch) stay with their assigned officer unless on leave or released in Roster Studio."
+            >
               <div className="space-y-2 text-xs">
                 {pins.map((p) => (
-                  <div key={`${p.post_code}-${p.personnel_id}`} className="border border-slate-200 rounded p-2.5 flex items-center justify-between">
-                    <div>
+                  <div key={`${p.post_code}-${p.personnel_id}`} className="border border-slate-200 rounded p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
                       <div className="font-bold text-navy-900 flex items-center gap-1.5">
-                        <Pin className="w-3 h-3 text-brass-600" />
-                        {p.post_label}
+                        <Pin className="w-3 h-3 text-brass-600 shrink-0" />
+                        <span className="truncate">{p.post_label || p.post_code}</span>
                       </div>
                       <PersonnelLink
                         personnelId={p.personnel_id}
                         seed={{
                           id: p.personnel_id,
-                          label: p.officer_label,
+                          label: p.officer_label || p.personnel_id,
                           station_id: p.station_id,
                           pinned_post: p.post_label || p.post_code,
                         }}
-                        label={p.officer_label}
+                        label={p.officer_label || p.personnel_id}
                         className="text-slate-600"
                       />
                     </div>
-                    <Badge tone={p.role === 'ANCHOR' ? 'brass' : 'info'}>{p.role}</Badge>
+                    <Badge tone={p.role === 'ANCHOR' ? 'brass' : 'info'}>
+                      {p.role === 'ANCHOR' ? 'Fixed Post' : 'Rotating'}
+                    </Badge>
                   </div>
                 ))}
               </div>
@@ -1205,7 +1222,46 @@ export const CommandWorkspace: React.FC<CommandWorkspaceProps> = ({
       )}
 
       {/* Why? Explainability Drawer */}
-      <WhyExplainDrawer assignment={selectedAssign} onClose={() => setSelectedAssign(null)} />
+      <WhyExplainDrawer
+        rosterId={roster?.id ?? null}
+        assignment={selectedAssign}
+        onClose={() => setSelectedAssign(null)}
+        onRequestSwap={(a, preferredId) => {
+          setSelectedAssign(null);
+          void openOverride(a, preferredId);
+        }}
+      />
+
+      {/* Interactive Roster Generation Studio Pop-up */}
+      <RosterGeneratorModal
+        open={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        stationId={stationId}
+        initialStartDate={startDate}
+        initialPeriod={period}
+        onGenerated={(created, meta) => {
+          setRoster(created);
+          setTab('roster');
+          if (meta?.published) {
+            flash(
+              'ok',
+              `${created.period} roster v${created.version} published (${created.start_date} → ${created.end_date}). Officers' duties for the next 7 days are now updated.`,
+            );
+          } else if (meta?.publishError) {
+            flash(
+              'err',
+              `Roster draft v${created.version} generated, but auto-publish paused: ${meta.publishError}`,
+            );
+          } else {
+            flash(
+              'ok',
+              `${created.period} roster draft v${created.version} generated (${created.start_date} → ${created.end_date}) with full per-officer explanations.`,
+            );
+          }
+          window.dispatchEvent(new Event('df:refresh'));
+          void loadAll();
+        }}
+      />
 
       {/* Override Modal */}
       <OverrideModal

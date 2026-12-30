@@ -29,6 +29,7 @@ interface AppShellProps {
   onMarkRead: (id: string) => void;
   syncStatus?: SSEStatus;
   lastSyncedAt?: string | null;
+  smsLiveArmed?: boolean;
   children: React.ReactNode;
 }
 
@@ -89,6 +90,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onMarkRead,
   syncStatus = 'offline',
   lastSyncedAt = null,
+  smsLiveArmed = false,
   children,
 }) => {
   const { user, offlineDemo, logout } = useAuth();
@@ -259,6 +261,13 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {/* SMS LIVE Badge — shown ONLY while explicitly armed */}
+            {smsLiveArmed && (
+              <Badge tone="danger" className="animate-pulse font-bold tracking-wide">
+                SMS LIVE
+              </Badge>
+            )}
+
             {/* Live Sync Indicator */}
             <div
               className="hidden md:inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700"
@@ -384,12 +393,15 @@ export const AppShell: React.FC<AppShellProps> = ({
         )}
 
         {/* Role First-Action Context Bar */}
-        {user && ROLE_FIRST_ACTION[user.role] && (
+        {user && (activeWorkspace === 'me' || ROLE_FIRST_ACTION[user.role]) && (
           <div className="no-print bg-slate-100/80 border-b border-slate-200 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
             <span className="font-medium">
-              {lang === 'kn' ? ROLE_FIRST_ACTION[user.role].kn : ROLE_FIRST_ACTION[user.role].en}
+              {(() => {
+                const ctx = activeWorkspace === 'me' ? ROLE_FIRST_ACTION.PERSONNEL : ROLE_FIRST_ACTION[user.role];
+                return lang === 'kn' ? ctx.kn : ctx.en;
+              })()}
             </span>
-            {user.role === 'ACTING_PSI' && user.acting_until && (
+            {user.role === 'ACTING_PSI' && activeWorkspace !== 'me' && user.acting_until && (
               <Badge tone="warning">
                 Grant expires {new Date(user.acting_until).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
               </Badge>

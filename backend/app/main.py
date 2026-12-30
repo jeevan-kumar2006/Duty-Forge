@@ -34,6 +34,7 @@ logger = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings.validate_production_security()
     # Ensure schema exists and auto-seed empty local SQLite dev DB (PG uses Alembic migrations)
     if settings.is_sqlite:
         async with engine.begin() as conn:

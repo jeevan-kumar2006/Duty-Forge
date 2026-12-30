@@ -12,6 +12,7 @@ from engine import REGULAR_RANKS
 
 from ...core.audit import append_audit
 from ...core.db import get_db
+from ...core.sse import emit_event
 from ...core.rbac import (
     Role,
     UserPrincipal,
@@ -23,6 +24,7 @@ from ...core.rbac import (
 from ...models.static import (
     CaseHeadCount,
     ContinuityPin,
+    DutyTemplate,
     Personnel,
     Station,
     StationCharge,
@@ -30,6 +32,7 @@ from ...models.static import (
 )
 from ...schemas.roster import PinsUpdate, StationCaseUpdate, StationChargeUpdate
 from ...schemas.rules import RuleConfigSchema, default_rule_config_dict
+from ...services.availability import IST
 from ...services.board_service import build_station_board
 
 router = APIRouter(prefix="/stations", tags=["stations"])
@@ -117,7 +120,7 @@ async def get_station_cases(
     db: AsyncSession = Depends(get_db),
 ):
     assert_station_scope(user, station_id)
-    target = on_date or date(2026, 7, 28)
+    target = on_date or datetime.now(IST).date()
     rows = (
         await db.execute(
             select(CaseHeadCount).where(CaseHeadCount.station_id == station_id, CaseHeadCount.on_date == target)
@@ -146,7 +149,8 @@ async def update_station_cases(
         else:
             db.add(CaseHeadCount(station_id=station_id, on_date=body.on_date, head=head, n=max(0, int(val))))
     await db.commit()
-    return {"ok": True, "station_id": station_id, "on_date": body.on_date.isoformat()}
+    await emit_event("board.delta", {"station_id": station_id, "on_date": body.on_date.isoformat(), "cases_updated": True}, station_id=station_id, db=db)
+    return {"ok": True, "station_id": station_id, "on_date": body.on_date.isoformat(), "counts": body.counts}
 
 
 @router.get("/{station_id}/rules/schema")
@@ -246,11 +250,28 @@ async def get_station_pins(
     assert_station_scope(user, station_id)
     pins = (await db.execute(select(ContinuityPin).where(ContinuityPin.station_id == station_id))).scalars().all()
     p_map = {p.id: p for p in (await db.execute(select(Personnel).where(Personnel.station_id == station_id))).scalars().all()}
+    t_map = {
+        t.code: t.name_en
+        for t in (
+            await db.execute(
+                select(DutyTemplate).where(
+                    (DutyTemplate.station_id == station_id) | (DutyTemplate.station_id.is_(None))
+                )
+            )
+        ).scalars().all()
+    }
     return [
         {
+            "station_id": station_id,
             "post_code": pin.post_code,
+            "post_label": t_map.get(pin.post_code, pin.post_code.replace("_", " ")),
             "personnel_id": pin.personnel_id,
             "label": p_map[pin.personnel_id].label if pin.personnel_id in p_map else pin.personnel_id,
+            "officer_label": (
+                f"{p_map[pin.personnel_id].label} — {p_map[pin.personnel_id].name_en}"
+                if pin.personnel_id in p_map
+                else pin.personnel_id
+            ),
             "role": pin.role,
             "ord": pin.ord,
         }
@@ -304,5 +325,5 @@ async def get_station_board(
     if st is None:
         raise HTTPException(status_code=404, detail="Station not found")
     assert_station_scope(user, station_id, st.subdivision_id)
-    target = on_date or date(2026, 7, 28)
+    target = on_date or datetime.now(IST).date()
     return await build_station_board(db, station_id, target)

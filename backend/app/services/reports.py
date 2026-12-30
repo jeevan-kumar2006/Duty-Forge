@@ -49,6 +49,83 @@ except Exception:
     _HAS_WEASYPRINT = False
     weasyprint = None
 
+try:
+    from fpdf import FPDF  # type: ignore
+
+    _HAS_FPDF = True
+except Exception:
+    _HAS_FPDF = False
+    FPDF = None  # type: ignore
+
+
+def _ascii_safe(val: Any, max_len: int = 44) -> str:
+    s = str(val if val is not None else "").encode("latin-1", "replace").decode("latin-1")
+    s = " ".join(s.split())
+    return s if len(s) <= max_len else s[: max_len - 3] + "..."
+
+
+def _render_fpdf_a4(
+    *,
+    code: str,
+    title_en: str,
+    generated_at: str,
+    period_key: Optional[str],
+    headers: List[str],
+    rows: List[List[Any]],
+    sha_hex: str,
+) -> bytes:
+    """Render a crisp single-page A4 PDF using pure-Python fpdf2 (no GTK/Cairo needed)."""
+    pdf = FPDF(orientation="L" if len(headers) >= 7 else "P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
+    pdf.set_margins(10, 10, 10)
+
+    # Civic Header Banner
+    pdf.set_fill_color(15, 23, 42)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 13)
+    pdf.cell(0, 9, _ascii_safe(f"Duty Forge - Shivamogga District Police | {code}: {title_en}", 95), ln=True, fill=True)
+    pdf.set_text_color(51, 65, 85)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.cell(
+        0,
+        6,
+        _ascii_safe(f"Generated: {generated_at[:19].replace('T', ' ')} UTC  |  Period: {period_key or 'All'}  |  Rows: {len(rows)}", 120),
+        ln=True,
+    )
+    pdf.ln(2)
+
+    usable_w = pdf.w - 20
+    col_count = max(1, len(headers))
+    col_w = usable_w / col_count
+
+    # Table Header
+    pdf.set_fill_color(241, 245, 249)
+    pdf.set_text_color(15, 23, 42)
+    pdf.set_font("Helvetica", "B", 8)
+    for h in headers:
+        pdf.cell(col_w, 6.5, _ascii_safe(h, 24), border=1, fill=True)
+    pdf.ln()
+
+    # Table Body (cap rows to keep single-page A4 crisp if massive, or flow cleanly)
+    pdf.set_font("Helvetica", "", 7.5)
+    pdf.set_text_color(30, 41, 59)
+    for r in rows[:250]:
+        for val in r:
+            pdf.cell(col_w, 5.5, _ascii_safe(val, max(12, int(col_w / 1.9))), border=1)
+        pdf.ln()
+
+    if not rows:
+        pdf.cell(usable_w, 8, "No matching records for the selected filters.", border=1, align="C")
+        pdf.ln()
+
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "I", 7.5)
+    pdf.set_text_color(100, 116, 139)
+    pdf.cell(0, 5, _ascii_safe(f"SHA-256 Content Digest: {sha_hex[:48]}", 110), ln=True)
+    raw = pdf.output()
+    return bytes(raw) if isinstance(raw, (bytes, bytearray)) else raw.encode("latin-1")
+
 
 def _get_jinja_env() -> Environment:
     TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
@@ -391,8 +468,21 @@ async def generate_report(
             weasyprint.HTML(string=final_html).write_pdf(str(file_path))
             final_bytes = file_path.read_bytes()
             stored_fmt = "pdf"
+        elif fmt == "pdf" and _HAS_FPDF and FPDF is not None:
+            file_path = out_dir / f"{code}_{stamp}.pdf"
+            final_bytes = _render_fpdf_a4(
+                code=code,
+                title_en=title_en,
+                generated_at=generated_at,
+                period_key=period_key,
+                headers=headers,
+                rows=rows,
+                sha_hex=digest,
+            )
+            file_path.write_bytes(final_bytes)
+            stored_fmt = "pdf"
         else:
-            # Clean HTML fallback on Windows when WeasyPrint native GTK libs are unavailable
+            # Clean HTML fallback only when neither WeasyPrint nor fpdf2 is installed
             file_path = out_dir / f"{code}_{stamp}.html"
             final_bytes = final_html.encode("utf-8")
             file_path.write_bytes(final_bytes)

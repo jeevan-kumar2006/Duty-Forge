@@ -86,6 +86,9 @@ async def build_station_snapshot(
     holidays: Optional[Sequence[date]] = None,
     extra_statuses: Optional[Dict[str, List[StatusSpan]]] = None,
     include_templates: Optional[Sequence[str]] = None,
+    rule_overrides: Optional[Dict[str, Any]] = None,
+    template_headcount_overrides: Optional[Dict[str, int]] = None,
+    excluded_officer_ids: Optional[Sequence[str]] = None,
 ) -> StationSnapshot:
     """Load station state from DB and construct an immutable StationSnapshot."""
     st_res = await db.execute(select(Station).where(Station.id == station_id))
@@ -93,7 +96,17 @@ async def build_station_snapshot(
     if station is None:
         raise ValueError(f"Station {station_id} not found")
 
-    cfg = RuleConfig.from_dict(station.rule_config_json or {}, version=station.rule_config_version or 1)
+    merged_rule_dict = dict(station.rule_config_json or {})
+    if rule_overrides:
+        for k, v in rule_overrides.items():
+            if v is not None:
+                if k == "weights" and isinstance(v, dict):
+                    merged_rule_dict["weights"] = {**(merged_rule_dict.get("weights") or {}), **v}
+                elif k == "court_scaling" and isinstance(v, dict):
+                    merged_rule_dict["court_scaling"] = {**(merged_rule_dict.get("court_scaling") or {}), **v}
+                else:
+                    merged_rule_dict[k] = v
+    cfg = RuleConfig.from_dict(merged_rule_dict, version=station.rule_config_version or 1)
     holiday_set: Set[str] = {d.isoformat() for d in (holidays or ())}
     as_of_dt = _as_utc(as_of) if as_of else datetime.combine(start_date, time(8, 0), tzinfo=timezone.utc)
 
@@ -145,6 +158,20 @@ async def build_station_snapshot(
     if extra_statuses:
         for pid, spans in extra_statuses.items():
             status_map.setdefault(pid, []).extend(spans)
+    if excluded_officer_ids:
+        ex_start = datetime.combine(start_date, time.min, tzinfo=timezone.utc)
+        ex_end = datetime.combine(end_date, time.max, tzinfo=timezone.utc)
+        for ex_pid in excluded_officer_ids:
+            status_map.setdefault(str(ex_pid), []).append(
+                StatusSpan(
+                    status="OOD",
+                    start=ex_start,
+                    end=ex_end,
+                    out_station=False,
+                    location="Excluded by SHO for this roster run",
+                    reason="Excluded in Roster Generation Studio",
+                )
+            )
 
     # Strain & history features (28d window prior to start_date)
     hist_28_start = start_date - timedelta(days=cfg.fairness_window_days)
@@ -310,6 +337,7 @@ async def build_station_snapshot(
     tpl_filter = set(include_templates) if include_templates else None
 
     slots: List[SlotSpec] = []
+    seen_slot_ids: Set[str] = set()
     for req in reqs:
         tpl = tpls_by_id.get(req.template_id)
         if tpl is None:
@@ -318,14 +346,39 @@ async def build_station_snapshot(
             continue
         req_dow = set(req.dow if isinstance(req.dow, list) else [0, 1, 2, 3, 4, 5, 6])
         req_holidays = holiday_set | {str(h) for h in (req.holidays or ())}
-        allowed_ranks = frozenset(req.rank_mix or tpl.allowed_ranks or ("PC", "HC"))
+        default_ranks = frozenset(tpl.allowed_ranks or ("PC", "HC"))
+        per_seat_ranks: Optional[List[frozenset[str]]] = None
+        if isinstance(req.rank_mix, dict) and req.rank_mix:
+            expanded: List[frozenset[str]] = []
+            for rk, cnt in req.rank_mix.items():
+                n_rk = max(0, int(cnt or 0))
+                for _ in range(n_rk):
+                    expanded.append(frozenset((str(rk).upper(),)))
+            per_seat_ranks = expanded
+            allowed_ranks = frozenset(str(k).upper() for k in req.rank_mix.keys()) or default_ranks
+        elif isinstance(req.rank_mix, list) and req.rank_mix and isinstance(req.rank_mix[0], dict):
+            expanded = []
+            keys: Set[str] = set()
+            for item in req.rank_mix:
+                rk = str(item.get("rank", "")).upper()
+                n_rk = max(0, int(item.get("count", 1) or 0))
+                if rk:
+                    keys.add(rk)
+                    for _ in range(n_rk):
+                        expanded.append(frozenset((rk,)))
+            per_seat_ranks = expanded
+            allowed_ranks = frozenset(keys) or default_ranks
+        else:
+            allowed_ranks = frozenset(req.rank_mix or tpl.allowed_ranks or ("PC", "HC"))
         skill_req = frozenset(req.skill_overrides if req.skill_overrides is not None else (tpl.skill_req or ()))
         cur = max(start_date, req.start_date)
         last = min(end_date, req.end_date)
         while cur <= last:
             if cur.weekday() in req_dow:
                 is_hol = cur.isoformat() in req_holidays
-                headcount = int(req.headcount)
+                headcount = max(int(req.headcount), len(per_seat_ranks)) if per_seat_ranks else int(req.headcount)
+                if template_headcount_overrides and tpl.code in template_headcount_overrides:
+                    headcount = max(0, int(template_headcount_overrides[tpl.code]))
                 if tpl.court_scaling:
                     headcount = scale_court_headcount(headcount, cur, cfg, is_holiday=is_hol)
                 if headcount > 0:
@@ -339,7 +392,15 @@ async def build_station_snapshot(
                     if comp is None and tpl.code in cfg.composition:
                         comp = cfg.composition[tpl.code]
                     for ix in range(headcount):
-                        slot_id = f"{cur.isoformat()}:{tpl.code}:{ix}"
+                        slot_id = f"{cur.isoformat()}:{tpl.code}:{req.id}:{ix}"
+                        if slot_id in seen_slot_ids:
+                            raise ValueError(f"Duplicate slot key generated: '{slot_id}'")
+                        seen_slot_ids.add(slot_id)
+                        seat_allowed_ranks = (
+                            per_seat_ranks[ix]
+                            if (per_seat_ranks and ix < len(per_seat_ranks))
+                            else allowed_ranks
+                        )
                         slots.append(
                             SlotSpec(
                                 id=slot_id,
@@ -349,7 +410,7 @@ async def build_station_snapshot(
                                 is_night=is_night,
                                 criticality=tpl.criticality,
                                 strain_su=float(tpl.strain_su),
-                                allowed_ranks=allowed_ranks,
+                                allowed_ranks=seat_allowed_ranks,
                                 skill_req=skill_req,
                                 preferred_skills=skill_req,
                                 gender_req=tpl.gender_req,
@@ -363,6 +424,8 @@ async def build_station_snapshot(
                                 block_id=bid,
                                 post_code=tpl.code,
                                 slot_index=ix,
+                                requirement_id=req.id,
+                                location=req.location,
                             )
                         )
             cur += timedelta(days=1)

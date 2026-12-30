@@ -21,7 +21,15 @@ type Candidate = {id:string; name:string; conflict:string|null};
 type History = {id:string; status:string; at:string};
 type Props = {district?:boolean; stationId?:number; onGrid?:(id:number)=>void};
 const active = (i:Incident)=>!['Resolved','Cancelled'].includes(i.status);
-const stamp = (iso:string)=>new Date(iso).toLocaleString('en-IN',{dateStyle:'short',timeStyle:'short'});
+const stamp = (iso:string)=>new Date(iso).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+const relativeAge = (iso:string)=>{
+  const mins = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ${mins % 60}m ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ${hrs % 24}h ago`;
+};
 const message = (e:unknown)=>e instanceof Error ? e.message : 'Unable to load incidents';
 const requestId = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
 
@@ -248,30 +256,45 @@ export function ResponseDesk({district,stationId,onGrid}:Props) {
       <Button type="submit" variant="primary" disabled={busy}>Record incident</Button>
       <Button type="button" variant="secondary" disabled={busy} className="ml-2" onClick={()=>{setDraft(false);setPin(undefined);setFailure('')}}>{t('app.cancel')}</Button>
     </form>}
-    {!demo && !draft && <div className="border-t grid lg:grid-cols-2">
-      <div className="p-4 space-y-2">
+    {!demo && !draft && <div className="border-t grid lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+      <div className="p-4 space-y-2.5">
         <div className="flex items-center justify-between gap-2 text-xs">
-          <strong>{kn?'ಘಟನೆಗಳು':'Incident queue'} ({rows.length})</strong>
-          {district && selected && <button className={link} onClick={()=>chooseStation()}>All stations</button>}
-          <label><input type="checkbox" checked={closed} onChange={e=>{setClosed(e.target.checked);setId('')}}/> Include closed</label>
+          <strong className="text-navy-900">{kn?'ಘಟನೆಗಳು':'Incident queue'} ({rows.length})</strong>
+          <div className="flex items-center gap-3">
+            {district && selected && <button className={link} onClick={()=>chooseStation()}>All stations</button>}
+            <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer"><input type="checkbox" checked={closed} onChange={e=>{setClosed(e.target.checked);setId('')}}/> Include closed</label>
+          </div>
         </div>
-        {!rows.length && sync && <p className="text-slate-500 py-3">No incidents in this view.</p>}
-        <div className="max-h-96 overflow-auto">
+        {!rows.length && sync && <p className="text-xs text-slate-500 py-4 text-center">No active incidents in this view.</p>}
+        <div className="max-h-96 overflow-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
           {rows.map(r=><button disabled={busy} key={r.id} onClick={()=>chooseIncident(r.id)}
-            className={'text-left w-full border-b py-3 px-2 space-y-1 '+(iid===r.id?'bg-sky-50':'hover:bg-slate-50')}>
-            <span className="flex justify-between"><strong>{r.category} · {r.id.slice(0,8)}</strong>
-              <span className={r.priority==='Critical'?'text-rose-700 font-bold':''}>{r.priority} · {r.status}</span></span>
-            <span className="block text-xs">{r.location || 'Pinned location'} · {r.owner??'Unassigned'}</span>
-            <span className="text-xs text-slate-500">{Math.max(0,Math.floor((Date.now()-Date.parse(r.created_at))/60000))} min old · Updated {stamp(r.updated_at)}</span>
+            className={'text-left w-full py-3 px-3 space-y-1 transition-colors '+(iid===r.id?'bg-sky-50/90 border-l-2 border-l-navy-800':'bg-white hover:bg-slate-50')}>
+            <span className="flex items-center justify-between gap-2">
+              <strong className="text-xs text-navy-950">{r.category} <span className="font-mono text-slate-500 font-normal">#{r.id.slice(0,8)}</span></strong>
+              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${r.priority==='Critical'?'bg-rose-100 text-rose-800':r.priority==='High'?'bg-amber-100 text-amber-800':'bg-slate-100 text-slate-700'}`}>{r.priority} · {r.status}</span>
+            </span>
+            <span className="block text-xs text-slate-700 truncate">{r.location || 'Pinned location'} · {r.owner??'Unassigned'}</span>
+            <span className="block text-[11px] text-slate-500 tabular-nums">{relativeAge(r.created_at)} · Updated {stamp(r.updated_at)}</span>
           </button>)}
         </div>
       </div>
-      {item && <fieldset disabled={busy} className="p-4 space-y-3 bg-slate-50 min-w-0">
-        <strong>{item.category} · {item.status}</strong>
-        <p className="break-words">{item.description}</p>
-        <p>{item.location} {item.latitude!=null && item.longitude!=null && `(${item.latitude.toFixed(5)}, ${item.longitude.toFixed(5)})`}</p>
-        {item.assignment_id && <p className="text-xs break-all">Assignment {item.assignment_id}</p>}
-        {item.closure_note && <p>Closure · {item.closure_note}</p>}
+      {item ? <fieldset disabled={busy} className="p-4 space-y-3 bg-slate-50/70 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+          <div className="flex items-center gap-2">
+            <strong className="text-sm text-navy-950">{item.category}</strong>
+            <span className="text-xs font-mono text-slate-500">#{item.id.slice(0,8)}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${item.priority==='Critical'?'bg-rose-100 text-rose-800':item.priority==='High'?'bg-amber-100 text-amber-800':'bg-slate-200 text-slate-700'}`}>{item.priority}</span>
+            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-navy-100 text-navy-900">{item.status}</span>
+          </div>
+        </div>
+        <div className="space-y-1.5 text-xs">
+          <p className="text-slate-800 leading-relaxed break-words">{item.description}</p>
+          <p className="text-slate-600"><span className="font-semibold text-slate-700">Location:</span> {item.location || 'Pinned location'} {item.latitude!=null && item.longitude!=null && <span className="font-mono text-[11px] text-slate-500">({item.latitude.toFixed(4)}, {item.longitude.toFixed(4)})</span>}</p>
+          {item.assignment_id && <p className="text-[11px] text-slate-500 font-mono">Dispatch Ref #{item.assignment_id.slice(0,8)}</p>}
+          {item.closure_note && <p className="text-slate-700 bg-white border border-slate-200 rounded p-2"><span className="font-semibold">Closure note:</span> {item.closure_note}</p>}
+        </div>
         {item.status==='Open' && intake && <>
           <div className="flex gap-2 flex-wrap">
             <select className={field} aria-label="Required skill" value={skill} onChange={e=>{setSkill(e.target.value);setWindowData(undefined)}}>
@@ -294,15 +317,24 @@ export function ResponseDesk({district,stationId,onGrid}:Props) {
             </div> : <button className={link} disabled={history.some(h=>h.status==='Escalated')} onClick={()=>step('Escalated')}>No eligible responder · Escalate to SP</button>}
           </>}
         </>}
-        {responder && item.status==='Assigned' && <Button type="button" variant="primary" onClick={()=>step('Acknowledged')}>Acknowledge</Button>}
-        {responder && item.status==='Acknowledged' && <Button type="button" variant="primary" onClick={()=>step('Responding')}>Start response</Button>}
-        {!responder && active(item) && <div className="flex gap-3 flex-wrap">
+        {responder && item.status==='Assigned' && <Button type="button" variant="primary" size="sm" onClick={()=>step('Acknowledged')}>Acknowledge Dispatch</Button>}
+        {responder && item.status==='Acknowledged' && <Button type="button" variant="primary" size="sm" onClick={()=>step('Responding')}>Start Response</Button>}
+        {!responder && active(item) && <div className="flex gap-2 flex-wrap pt-1">
           <input className={field} value={note} maxLength={2000} aria-label="Closure note" placeholder="Resolution or cancellation reason" onChange={e=>setNote(e.target.value)}/>
-          {item.status==='Responding' && <Button type="button" variant="primary" disabled={!note.trim()} onClick={()=>step('Resolved')}>Resolve</Button>}
+          {item.status==='Responding' && <Button type="button" variant="primary" size="sm" disabled={!note.trim()} onClick={()=>step('Resolved')}>Resolve</Button>}
           <Button type="button" variant="danger" size="sm" disabled={!note.trim()} onClick={()=>step('Cancelled')}>Cancel incident</Button>
         </div>}
-        <ol className="text-xs text-slate-600 space-y-1">{history.map(h=><li key={h.id}>{stamp(h.at)} · {h.status}</li>)}</ol>
-      </fieldset>}
+        {history.length > 0 && <div className="pt-2 border-t border-slate-200">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">Timeline</div>
+          <ol className="text-xs text-slate-600 space-y-1 tabular-nums">{history.map(h=><li key={h.id} className="flex items-center justify-between gap-2"><span>{h.status}</span><span className="text-slate-500">{stamp(h.at)}</span></li>)}</ol>
+        </div>}
+      </fieldset> : (
+        <div className="p-6 flex items-center justify-center bg-slate-50/40 text-xs text-slate-500 text-center">
+          {rows.length > 0
+            ? 'Select an incident from the queue to view details and update status.'
+            : 'No incident selected.'}
+        </div>
+      )}
     </div>}
   </section>;
 }

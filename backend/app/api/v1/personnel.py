@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
@@ -21,6 +21,7 @@ from ...core.rbac import (
     require_roles,
 )
 from ...core.security import decrypt_pii, encrypt_pii, mask_address, mask_phone
+from ...services.availability import IST
 from ...models.dynamic import Assignment, CoffCredit, LeaveBalance, Roster, RosterSlot, StrainLedger, WorkloadReceipt
 from ...models.static import DutyTemplate, Personnel, PersonnelSkill, ServiceEvent, Station
 from ...schemas.personnel import (
@@ -49,7 +50,8 @@ async def get_my_duties(
     p = await db.get(Personnel, user.personnel_id)
     station_name = st_map[p.station_id].name_en if (p and p.station_id in st_map) else ""
 
-    # Only expose duties from PUBLISHED rosters so DRAFT/PROPOSED/APPROVED rosters stay out of personal duties
+    # Only expose upcoming duties from PUBLISHED rosters (from today IST onward) so past duties never crowd out the next 7 days
+    today_start_utc = datetime.combine(datetime.now(IST).date(), time.min, tzinfo=IST).astimezone(timezone.utc)
     as_rows = (
         await db.execute(
             select(Assignment, RosterSlot, Roster)
@@ -59,6 +61,7 @@ async def get_my_duties(
                 Assignment.personnel_id == user.personnel_id,
                 Assignment.voided.is_(False),
                 Roster.state == "PUBLISHED",
+                Assignment.during_end >= today_start_utc,
             )
             .order_by(Assignment.during_start.asc())
             .limit(days * 2)
@@ -550,7 +553,8 @@ async def get_ledger(
     vals = sorted(su_by_p.values())
     median_su = vals[len(vals) // 2] if vals else 0.0
 
-    # Upcoming 7d duties
+    # Upcoming 7d duties (from today IST onward)
+    today_start_utc = datetime.combine(datetime.now(IST).date(), time.min, tzinfo=IST).astimezone(timezone.utc)
     tpl_map = {t.id: t for t in (await db.execute(select(DutyTemplate))).scalars().all()}
     as_rows = (
         await db.execute(
@@ -561,6 +565,7 @@ async def get_ledger(
                 Assignment.personnel_id == personnel_id,
                 Assignment.voided.is_(False),
                 Roster.state == "PUBLISHED",
+                Assignment.during_end >= today_start_utc,
             )
             .order_by(Assignment.during_start.asc())
             .limit(14)
@@ -600,12 +605,37 @@ async def get_ledger(
     emergency_su = round(sum(float(r.su or 0) for r in receipts if r.source_kind == "EMERGENCY_WORK"), 2)
     cancelled_count = sum(1 for r in receipts if r.source_kind == "CANCELLED_DUTY")
 
+    # Compute actual / scheduled duty hours over the ledger window from real Assignment rows
+    since_dt_utc = datetime.combine(since, time.min, tzinfo=IST).astimezone(timezone.utc)
+    hist_asns = (
+        await db.execute(
+            select(Assignment)
+            .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+            .join(Roster, Roster.id == RosterSlot.roster_id)
+            .where(
+                Assignment.personnel_id == personnel_id,
+                Assignment.voided.is_(False),
+                Roster.state == "PUBLISHED",
+                Assignment.during_start >= since_dt_utc,
+            )
+        )
+    ).scalars().all()
+    hours_28d = 0.0
+    for ha in hist_asns:
+        if ha.actual_hours is not None and float(ha.actual_hours) > 0:
+            hours_28d += float(ha.actual_hours)
+        elif ha.scheduled_hours is not None and float(ha.scheduled_hours) > 0:
+            hours_28d += float(ha.scheduled_hours)
+        elif ha.during_start and ha.during_end:
+            hours_28d += max(0.0, (ha.during_end - ha.during_start).total_seconds() / 3600.0)
+
     total_su = round(sum(float(r.su or 0) for r in sl_rows), 2)
     nights = sum(int(r.nights or 0) for r in sl_rows)
     return {
         "personnel_id": personnel_id,
         "label": p.label,
         "su_28d": total_su,
+        "hours_28d": round(hours_28d, 1),
         "nights_28d": nights,
         "station_median_su": round(median_su, 2),
         "workload_breakdown": {

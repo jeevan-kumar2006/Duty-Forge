@@ -412,6 +412,54 @@ class SmsOutbox(Base):
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class RosterGenerationRun(Base):
+    __tablename__ = "roster_generation_run"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    roster_id: Mapped[int] = mapped_column(
+        ForeignKey("roster.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
+    fairness_preset: Mapped[str] = mapped_column(String(32), nullable=False, default="BALANCED")
+    options_json: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    pool_snapshot_json: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+
+
+class RosterSlotEvaluation(Base):
+    __tablename__ = "roster_slot_evaluation"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    roster_id: Mapped[int] = mapped_column(ForeignKey("roster.id", ondelete="CASCADE"), nullable=False, index=True)
+    slot_id: Mapped[int] = mapped_column(ForeignKey("roster_slot.id", ondelete="CASCADE"), nullable=False, index=True)
+    slot_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    personnel_id: Mapped[str] = mapped_column(ForeignKey("personnel.id", ondelete="CASCADE"), nullable=False, index=True)
+    member_role: Mapped[str] = mapped_column(String(12), nullable=False, default="SOLO")
+    verdict: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    rank_position: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
+    total_score: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 4), nullable=True)
+    primary_reason_en: Mapped[str] = mapped_column(Text, nullable=False)
+    primary_reason_kn: Mapped[str] = mapped_column(Text, nullable=False)
+    failed_hard_gates: Mapped[List[Dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    soft_warnings: Mapped[List[Dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    score_factors: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class OfficerGenerationSummary(Base):
+    __tablename__ = "officer_generation_summary"
+
+    roster_id: Mapped[int] = mapped_column(ForeignKey("roster.id", ondelete="CASCADE"), primary_key=True)
+    personnel_id: Mapped[str] = mapped_column(ForeignKey("personnel.id", ondelete="CASCADE"), primary_key=True)
+    availability_status: Mapped[str] = mapped_column(String(24), nullable=False, default="AVAILABLE")
+    assigned_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    recommended_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    excluded_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    scheduled_su: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False, default=Decimal("0.00"))
+    scheduled_nights: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    summary_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    summary_kn: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
 class Broadcast(Base):
     __tablename__ = "broadcast"
 

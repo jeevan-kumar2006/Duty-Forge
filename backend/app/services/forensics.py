@@ -133,12 +133,14 @@ async def compute_burden(
     for pid in touched_ids:
         p = people.get(pid)
         st = stations.get(p.station_id) if p else None
+        radar_cfg = ((st.rule_config_json or {}).get("radar") if st else None) or {}
+        z_thresh = float(radar_cfg.get("z_flag", 2.0))
         net = round(su_added[pid] - su_removed[pid], 2)
         z = round((net - mean) / std, 2) if std > 1e-6 else 0.0
         flag_kind: Optional[str] = None
-        if z <= -1.5 or removals_count[pid] >= 8:
+        if z <= -z_thresh or removals_count[pid] >= 8:
             flag_kind = "REPEATEDLY_RELIEVED"
-        elif z >= 1.5 or additions_count[pid] >= 8:
+        elif z >= z_thresh or additions_count[pid] >= 8:
             flag_kind = "BURDEN_ABSORBER"
         row = {
             "personnel_id": pid,
@@ -175,11 +177,13 @@ async def compute_burden(
                 }
             )
 
-    # Actor beneficiary concentration flags
+    # Actor beneficiary concentration flags (reads station.rule_config_json["radar"]["concentration"])
     for (actor_id, ben_id), cnt in actor_beneficiary.items():
         tot = actor_total_rem.get(actor_id, 0)
-        if tot >= 5 and (cnt / tot) > 0.6:
-            p = people.get(ben_id)
+        p = people.get(ben_id)
+        st = stations.get(p.station_id) if p else None
+        conc_thresh = float((((st.rule_config_json or {}).get("radar") if st else None) or {}).get("concentration", 0.6))
+        if tot >= 5 and (cnt / tot) > conc_thresh:
             flags.append(
                 {
                     "kind": "BENEFICIARY_CONCENTRATION",
@@ -233,6 +237,7 @@ async def compute_station_gini(
             totals[sl.personnel_id] = totals.get(sl.personnel_id, 0.0) + float(sl.su or 0)
         vals = list(totals.values())
         g = round(float(engine_gini(vals)), 4)
+        gini_thresh = float(((st.rule_config_json or {}).get("radar") or {}).get("gini_alert", 0.15))
         results.append(
             {
                 "station_id": st.id,
@@ -240,7 +245,8 @@ async def compute_station_gini(
                 "station_name": st.name_en,
                 "station_name_kn": st.name_kn,
                 "gini": g,
-                "alert": g > 0.15,
+                "alert": g > gini_thresh,
+                "gini_alert_threshold": gini_thresh,
                 "mean_su": round(float(np.mean(vals)), 2) if vals else 0.0,
                 "min_su": round(float(min(vals)), 2) if vals else 0.0,
                 "max_su": round(float(max(vals)), 2) if vals else 0.0,

@@ -1,7 +1,7 @@
 """Reports R1-R8, Notifications, Broadcasts, Audit log + chain verify, and SSE /stream."""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Set
 
@@ -25,10 +25,17 @@ from ...core.rbac import (
 )
 from ...core.sse import VALID_TOPICS, emit_event, sse_hub
 from ...models.auth import AuditLog
-from ...models.dynamic import Broadcast, Notification, ReportJob, SmsOutbox
+from ...models.dynamic import Assignment, Broadcast, Notification, ReportJob, Roster, RosterSlot, SmsOutbox
+from ...models.static import DutyTemplate, Personnel
 from ...schemas.roster import BroadcastCreate
 from ...services.reports import REPORT_CATALOG, generate_report
-from ...services.sms_service import dispatch_queued_sms
+from ...services.sms_service import (
+    dispatch_queued_sms,
+    enqueue_sms,
+    is_sms_live_armed,
+    normalize_verified_phone,
+    set_sms_live_armed,
+)
 
 router = APIRouter(tags=["reports_notify_audit"])
 
@@ -295,6 +302,86 @@ async def trigger_sms_dispatch(
     return await dispatch_queued_sms(db)
 
 
+@router.get("/notifications/sms/mode")
+async def get_sms_live_mode(
+    user: UserPrincipal = Depends(
+        require_roles(Role.SYSADMIN, Role.SP, Role.DYSP, Role.SHO, Role.ACTING_PSI, Role.SW)
+    ),
+):
+    return {"enabled": is_sms_live_armed()}
+
+
+@router.post("/notifications/sms/mode")
+async def set_sms_live_mode(
+    body: dict,
+    user: UserPrincipal = Depends(
+        require_roles(Role.SYSADMIN, Role.SP, Role.DYSP, Role.SHO, Role.ACTING_PSI, Role.SW)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    if "enabled" not in body or not isinstance(body["enabled"], bool):
+        raise HTTPException(status_code=400, detail="Field 'enabled' (boolean) is required.")
+    prev = is_sms_live_armed()
+    now_armed = set_sms_live_armed(body["enabled"])
+    await append_audit(
+        db,
+        action="SMS_LIVE_MODE_TOGGLE",
+        entity="sms_gateway",
+        entity_id="textbee",
+        actor=user.user_id,
+        actor_role=user.role,
+        acting_for=user.acting_for,
+        before={"enabled": prev},
+        after={"enabled": now_armed},
+        ip=user.ip,
+    )
+    await db.commit()
+    return {"ok": True, "enabled": now_armed}
+
+
+@router.post("/notifications/sms/test")
+async def send_test_sms(
+    body: dict,
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Send 1 test SMS (or dry-run preview) through the safe TextBee/simulated outbox pipeline."""
+    phone_raw = str(body.get("phone") or "").strip()
+    phone = normalize_verified_phone(phone_raw)
+    if not phone:
+        raise HTTPException(status_code=400, detail="Valid E.164 or 10-digit phone number is required.")
+    custom_msg = str(body.get("message") or "").strip() or None
+    idem_key = f"sms-test:{user.user_id}:{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+    rec = await enqueue_sms(
+        db,
+        idempotency_key=idem_key,
+        phone_raw=phone,
+        template_code="SMS_TEST",
+        lang="en",
+        station_id=next(iter(user.station_ids), None),
+        ref_entity="sms_test",
+        ref_id=user.user_id,
+        params={"ts": datetime.now(timezone.utc).strftime("%H:%M UTC")},
+        custom_message=custom_msg,
+    )
+    if rec is None:
+        raise HTTPException(status_code=400, detail="Unable to enqueue test SMS.")
+    summary = await dispatch_queued_sms(db, max_batch=5)
+    await db.refresh(rec)
+    return {
+        "ok": rec.status in {"SENT", "DRY_RUN", "SIMULATED"},
+        "status": rec.status,
+        "sms_live_armed": is_sms_live_armed(),
+        "provider": rec.provider,
+        "idempotency_key": rec.idempotency_key,
+        "phone_masked": f"***{rec.phone_e164[-4:]}",
+        "message_preview": rec.message_text,
+        "message_len": len(rec.message_text),
+        "last_error": rec.last_error,
+        "dispatch_summary": summary,
+    }
+
+
 @router.get("/broadcasts")
 async def list_broadcasts(
     station_id: Optional[int] = Query(default=None),
@@ -337,8 +424,107 @@ async def create_broadcast(
     db.add(b)
     await db.commit()
     await db.refresh(b)
+    await emit_event("broadcast.created", {"broadcast_id": b.id, "station_id": body.station_id}, station_id=body.station_id, db=db)
     await emit_event("board.delta", {"broadcast_id": b.id}, station_id=body.station_id, db=db)
     return {"id": b.id, "ok": True}
+
+
+@router.post("/notifications/reminders/dispatch")
+async def dispatch_upcoming_duty_reminders(
+    station_id: Optional[int] = Query(default=None),
+    hours_ahead: int = Query(default=12, ge=1, le=72),
+    user: UserPrincipal = Depends(require_roles(Role.SHO, Role.ACTING_PSI, Role.SP, Role.SYSADMIN)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Trigger idempotent upcoming duty reminders (in-app + allowlisted SMS) for shifts starting within hours_ahead."""
+    if station_id is not None:
+        assert_station_scope(user, station_id)
+    now = datetime.now(timezone.utc)
+    cutoff = now + timedelta(hours=hours_ahead)
+    q = (
+        select(Assignment, RosterSlot, Roster, Personnel, DutyTemplate)
+        .join(RosterSlot, RosterSlot.id == Assignment.slot_id)
+        .join(Roster, Roster.id == RosterSlot.roster_id)
+        .join(Personnel, Personnel.id == Assignment.personnel_id)
+        .join(DutyTemplate, DutyTemplate.id == RosterSlot.template_id)
+        .where(
+            Roster.state == "PUBLISHED",
+            Assignment.voided.is_(False),
+            Assignment.during_start >= now,
+            Assignment.during_start <= cutoff,
+        )
+    )
+    if station_id is not None:
+        q = q.where(Roster.station_id == station_id)
+    else:
+        allowed = allowed_station_ids(user)
+        if allowed is not None:
+            q = q.where(Roster.station_id.in_(allowed))
+
+    rows = (await db.execute(q)).all()
+    reminded = 0
+    sms_queued = 0
+    from ...core.security import decrypt_pii
+
+    for asn, _rs, r, p, tpl in rows:
+        existing_notifs = (
+            await db.execute(
+                select(Notification).where(
+                    Notification.to_personnel == p.id,
+                    Notification.kind == "REMINDER",
+                )
+            )
+        ).scalars().all()
+        already = any(
+            isinstance(n.payload, dict) and n.payload.get("assignment_id") == asn.id
+            for n in existing_notifs
+        )
+        if not already:
+            db.add(
+                Notification(
+                    to_personnel=p.id,
+                    station_id=r.station_id,
+                    kind="REMINDER",
+                    payload={
+                        "assignment_id": asn.id,
+                        "roster_id": r.id,
+                        "tpl_code": tpl.code,
+                        "title": f"Upcoming Duty Reminder: {tpl.name_en}",
+                        "message": f"Reminder: {tpl.name_en} starts at {asn.during_start.strftime('%Y-%m-%d %H:%M UTC')}.",
+                    },
+                    created_at=now,
+                )
+            )
+            reminded += 1
+        phone_raw = None
+        if getattr(p, "phone_enc", None):
+            try:
+                phone_raw = decrypt_pii(p.phone_enc)
+            except Exception:
+                phone_raw = None
+        rec = await enqueue_sms(
+            db,
+            idempotency_key=f"rem:{asn.id}:{p.id}",
+            phone_raw=phone_raw,
+            template_code="DUTY_REMINDER",
+            personnel_id=p.id,
+            station_id=r.station_id,
+            ref_entity="assignment",
+            ref_id=str(asn.id),
+            require_allowlist=True,
+        )
+        if rec is not None:
+            sms_queued += 1
+
+    await db.commit()
+    sms_summary = await dispatch_queued_sms(db, max_batch=50) if is_sms_live_armed() else None
+    return {
+        "ok": True,
+        "hours_ahead": hours_ahead,
+        "reminded_in_app": reminded,
+        "sms_queued": sms_queued,
+        "sms_dispatched": sms_summary,
+    }
 
 
 @router.get("/audit")

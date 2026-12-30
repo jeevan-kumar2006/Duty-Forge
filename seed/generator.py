@@ -90,7 +90,7 @@ DUTY_TEMPLATES: List[Dict[str, Any]] = [
         "code": "SHO_D", "name_en": "Day SHO", "name_kn": "ಹಗಲು ಠಾಣಾಧಿಕಾರಿ",
         "category": "STATION", "criticality": "CRITICAL_HANDOVER",
         "start_t": time(8, 0), "end_t": time(20, 0), "is_night": False, "strain_su": 1.2,
-        "allowed_ranks": ["PSI", "ASI", "HC"], "skill_req": [], "handover_chain": "SHO", "priority": 95,
+        "allowed_ranks": ["PI", "PSI", "ASI", "HC"], "skill_req": [], "handover_chain": "SHO", "priority": 95,
     },
     {
         "code": "SHO_N", "name_en": "Night SHO", "name_kn": "ರಾತ್ರಿ ಠಾಣಾಧಿಕಾರಿ",
@@ -169,6 +169,24 @@ DUTY_TEMPLATES: List[Dict[str, Any]] = [
         "category": "COURT", "criticality": "STATUTORY",
         "start_t": time(8, 0), "end_t": time(18, 0), "is_night": False, "strain_su": 1.0,
         "allowed_ranks": ["HC", "PC"], "skill_req": [], "priority": 75,
+    },
+    {
+        "code": "TRAFFIC_CTRL", "name_en": "Traffic Junction Control", "name_kn": "ಸಂಚಾರ ನಿಯಂತ್ರಣ",
+        "category": "TRAFFIC", "criticality": "GENERAL",
+        "start_t": time(8, 0), "end_t": time(16, 0), "is_night": False, "strain_su": 1.2,
+        "allowed_ranks": ["PC", "HC"], "skill_req": [], "priority": 62,
+    },
+    {
+        "code": "TRAINING_DRILL", "name_en": "Station Training / Parade", "name_kn": "ತರಬೇತಿ / ಪರೇಡ್",
+        "category": "TRAINING", "criticality": "GENERAL",
+        "start_t": time(7, 0), "end_t": time(13, 0), "is_night": False, "strain_su": 0.8,
+        "allowed_ranks": ["PC", "HC", "ASI"], "skill_req": [], "priority": 55,
+    },
+    {
+        "code": "VIP_BANDOBAST", "name_en": "Special / VIP Bandobast", "name_kn": "ವಿಶೇಷ ಬಂದೋಬಸ್ತ್",
+        "category": "SPL_EMERGENCY", "criticality": "STATUTORY",
+        "start_t": time(6, 0), "end_t": time(18, 0), "is_night": False, "strain_su": 2.0,
+        "allowed_ranks": ["PSI", "ASI", "HC", "PC"], "skill_req": [], "priority": 88,
     },
     {
         "code": "AKKA_PADE", "name_en": "Akka Pade (Women Patrol)", "name_kn": "ಅಕ್ಕ ಪಡೆ",
@@ -721,6 +739,9 @@ async def seed_database(db: AsyncSession, *, reset: bool = False) -> Dict[str, A
         ("sw", "SW", "Station Writer Vinobanagar", people_by_station_ref.get("VBN:HC:06").id if "VBN:HC:06" in people_by_station_ref else None, {"station_id": vb.id}),
         ("asw", "ASW", "ASW Vinobanagar", people_by_station_ref.get("VBN:PC:1266").id if "VBN:PC:1266" in people_by_station_ref else None, {"station_id": vb.id}),
         ("pc1074", "PERSONNEL", "PC-1074 Vinay Gowda", people_by_station_ref.get("VBN:PC:1074").id if "VBN:PC:1074" in people_by_station_ref else None, {"station_id": vb.id}),
+        ("pc1073", "PERSONNEL", "PC-1073 Pradeep Naik", people_by_station_ref.get("VBN:PC:1073").id if "VBN:PC:1073" in people_by_station_ref else None, {"station_id": vb.id}),
+        ("pc1129", "PERSONNEL", "PC-1129 Kiran Shetty", people_by_station_ref.get("VBN:PC:1129").id if "VBN:PC:1129" in people_by_station_ref else None, {"station_id": vb.id}),
+        ("pc1582", "PERSONNEL", "WPC-1582 Anitha Hegde", people_by_station_ref.get("VBN:PC:1582").id if "VBN:PC:1582" in people_by_station_ref else None, {"station_id": vb.id}),
         ("sysadmin", "SYSADMIN", "System Administrator", None, {"district_id": dist.id}),
     ]
     for uname, role, dname, pid, scope in accounts:

@@ -172,6 +172,8 @@ class SlotSpec:
     post_code: str = ""
     wants_experience: bool = False
     slot_index: int = 0
+    requirement_id: int | None = None
+    location: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.allowed_ranks, frozenset):
@@ -333,6 +335,26 @@ class RosterMetrics:
 
 
 @dataclass(frozen=True)
+class SlotOfficerEvaluation:
+    """Officer-specific evaluation record explaining why an officer was Selected, Recommended, Not Recommended, or Excluded."""
+
+    slot_id: str
+    officer_id: str
+    member_role: str = "SOLO"
+    verdict: str = "EXCLUDED"  # SELECTED | RECOMMENDED | NOT_RECOMMENDED | EXCLUDED
+    rank_position: int | None = None
+    total_score: float | None = None
+    primary_reason_en: str = ""
+    primary_reason_kn: str = ""
+    failed_hard_gates: tuple[Mapping[str, Any], ...] = ()
+    soft_warnings: tuple[Mapping[str, Any], ...] = ()
+    score_factors: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "score_factors", _freeze_mapping(self.score_factors))
+
+
+@dataclass(frozen=True)
 class RosterProposal:
     """Output of engine.passes.generate(snap)."""
 
@@ -347,6 +369,7 @@ class RosterProposal:
     rule_config_version: int = 1
     snapshot_hash: str = ""
     publishable: bool = True
+    evaluations: tuple[SlotOfficerEvaluation, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "buckets", _freeze_mapping(self.buckets))

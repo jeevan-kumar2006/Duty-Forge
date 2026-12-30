@@ -167,6 +167,7 @@ export interface CoffCredit {
 export interface PersonnelLedger {
   personnel_id: string;
   su_28d: number;
+  hours_28d?: number;
   station_median_su: number;
   nights_28d: number;
   consec_nights: number;
@@ -704,4 +705,177 @@ export interface MyDutyItem {
   changed?: boolean;
   acknowledged_at?: string | null;
   strain_su: number;
+}
+
+export type FairnessPresetCode = 'BALANCED' | 'MINIMIZE_NIGHTS' | 'STRICT_ROTATION' | 'EXPERIENCE_FIRST';
+
+export interface GenerationOptionsPayload {
+  fairness_preset: FairnessPresetCode;
+  include_templates?: string[];
+  template_headcount_overrides?: Record<string, number>;
+  rule_overrides?: Record<string, unknown>;
+  excluded_officer_ids?: string[];
+  save_rules_as_default?: boolean;
+}
+
+export interface GenerationDutyOption {
+  template_id: number;
+  code: string;
+  name_en: string;
+  name_kn: string;
+  category: Category;
+  criticality: Criticality;
+  is_night: boolean;
+  start_t: string;
+  end_t: string;
+  headcount: number;
+  allowed_ranks: string[];
+  location: string;
+  enabled: boolean;
+}
+
+export interface GenerationOfficerReadiness {
+  personnel_id: string;
+  label: string;
+  name_en: string;
+  name_kn?: string | null;
+  rank: Rank;
+  is_auxiliary: boolean;
+  pinned_post?: string | null;
+  readiness: 'READY' | 'ON_LEAVE' | 'TRAINING_AWAY' | 'ABSENT' | 'HOME_GUARD';
+  note: string;
+}
+
+export interface GenerationOptionsResponse {
+  station_id: number;
+  station_name_en: string;
+  station_name_kn: string;
+  period: Roster['period'];
+  start_date: string;
+  end_date: string;
+  duties: GenerationDutyOption[];
+  presets: {
+    code: FairnessPresetCode;
+    label_en: string;
+    label_kn: string;
+    description_en: string;
+    weights: Record<string, number>;
+  }[];
+  current_rules: {
+    min_rest_hours: number;
+    post_night_rest_hours: number;
+    max_consecutive_nights: number;
+    max_nights_per_week: number;
+    anchor_release: boolean;
+    court_scaling: Record<string, number>;
+    weights: Record<string, number>;
+  };
+  readiness_counts: {
+    ready: number;
+    on_leave: number;
+    training_away: number;
+    absent: number;
+    home_guard: number;
+  };
+  officers: GenerationOfficerReadiness[];
+}
+
+export interface RosterPreviewResult {
+  ok: boolean;
+  start_date: string;
+  end_date: string;
+  elapsed_ms: number;
+  total_slots: number;
+  filled_slots: number;
+  unfilled_slots: number;
+  gini: number;
+  max_consec_nights: number;
+  officers_assigned: number;
+  total_officers: number;
+  unfilled_warnings: {
+    slot_key: string;
+    tpl_code: string;
+    dominant_gate: string;
+    suggestions: string[];
+  }[];
+}
+
+export interface SlotOfficerEvaluationItem {
+  id: number;
+  slot_id: number;
+  slot_key: string;
+  tpl_code: string;
+  tpl_name_en: string;
+  tpl_name_kn: string;
+  date: string;
+  is_night: boolean;
+  personnel_id: string;
+  officer_label: string;
+  officer_name_en: string;
+  officer_name_kn?: string | null;
+  rank: Rank;
+  member_role: string;
+  verdict: 'SELECTED' | 'RECOMMENDED' | 'NOT_RECOMMENDED' | 'EXCLUDED';
+  rank_position?: number | null;
+  total_score?: number | null;
+  primary_reason_en: string;
+  primary_reason_kn: string;
+  failed_hard_gates: { gate: string; label: string; label_kn?: string; detail: string; severity: string }[];
+  soft_warnings: { gate: string; label: string; label_kn?: string; detail: string; severity: string }[];
+  score_factors: {
+    su_28d?: number;
+    station_avg_su?: number;
+    nights_28d?: number;
+    terms?: Record<string, number>;
+  };
+}
+
+export interface SlotExplanationsResponse {
+  roster_id: number;
+  slot_id: number;
+  selected: SlotOfficerEvaluationItem[];
+  recommended: SlotOfficerEvaluationItem[];
+  not_recommended: SlotOfficerEvaluationItem[];
+  excluded: SlotOfficerEvaluationItem[];
+  total_evaluated: number;
+}
+
+export interface RosterOfficerSummaryItem {
+  personnel_id: string;
+  officer_label: string;
+  officer_name_en: string;
+  officer_name_kn?: string | null;
+  rank: Rank;
+  is_auxiliary: boolean;
+  availability_status: string;
+  assigned_count: number;
+  recommended_count: number;
+  excluded_count: number;
+  scheduled_su: number;
+  scheduled_nights: number;
+  summary_en: string;
+  summary_kn: string;
+}
+
+export interface OfficerExplanationResponse {
+  roster_id: number;
+  personnel_id: string;
+  officer_label: string;
+  officer_name_en: string;
+  officer_name_kn?: string | null;
+  rank: Rank;
+  summary: {
+    availability_status: string;
+    assigned_count: number;
+    recommended_count: number;
+    excluded_count: number;
+    scheduled_su: number;
+    scheduled_nights: number;
+    summary_en: string;
+    summary_kn: string;
+  };
+  assigned: SlotOfficerEvaluationItem[];
+  recommended: SlotOfficerEvaluationItem[];
+  not_recommended: SlotOfficerEvaluationItem[];
+  excluded: SlotOfficerEvaluationItem[];
 }
